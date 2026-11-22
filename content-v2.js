@@ -39,7 +39,7 @@ export const CONTENT = {
       "My journey spans both technical engineering and high-impact servant leadership. I started hands-on with React, React Native, Node.js, and AWS, and evolved into dedicated Agile leadership managing high-performing engineering squads across Tier-1 financial banking and enterprise telecom systems.",
       "At MITS Global Consulting, I led 3 concurrent cross-functional Scrum teams on a major UK BFSI banking initiative. By instituting automated Jira Definition of Ready (DoR) and Done (DoD), we eliminated 40% of mid-sprint blocker tickets, reduced sprint planning overhead by 30%, and boosted team velocity by 20% in just 4 sprints.",
       "At Incedo Inc., I facilitated 2 enterprise Program Increment (PI) planning cycles across an Agile Release Train (ART) of 10 distributed squads and 120+ software engineers for Verizon, achieving a 92% predictability delivery rate on committed objectives under SAFe 6.0.",
-      "I am also an active vibe coder who understands modern tech deeply. I build full-stack, zero-cost production tools like SlotCraft (a private clinic queue SaaS with 80mm POS slip printing), Sri Sai Satcharitra (a desktop reader with Web Audio synthesized Tanpura drone), and Career-Ops (an autonomous daily portal scanning engine).",
+      "I am also an active vibe coder who understands modern tech deeply. I build full-stack, zero-cost production tools like Apex Agile (a 17-screen high-performance delivery platform & Jira evolution), SlotCraft (a private clinic queue SaaS with 80mm POS slip printing), Sri Sai Satcharitra (a desktop reader with Web Audio synthesized Tanpura drone), and Career-Ops (an autonomous daily portal scanning engine).",
       "I hold both CSM® (Scrum Alliance) and SAFe® 6.0 Scrum Master certifications, and I am on a strict 0-day notice period — available for immediate interview and joining.",
     ],
   },
@@ -56,6 +56,27 @@ export const CONTENT = {
   ],
 
   projects: [
+    {
+      id: "apex-agile",
+      title: "Apex Agile Platform",
+      year: "2026",
+      role: "Solo build · Engineering Suite",
+      level: 6,
+      inProgress: false,
+      summary:
+        "High-performance Jira evolution with 17-screen feature parity, JQL filters, custom automation rules, and SQLite role authentication.",
+      pitch:
+        "High-performance enterprise delivery platform built to evolve beyond legacy Jira slowness. Features interactive sprint Kanban boards with drag transitions, full JQL search parsing, custom automation rules engine, live standup ceremony mode, release versioning tracks, IT service desk, and SQLite-backed authentication with 1-click squad persona switching. Zero cloud fees.",
+      stack: ["Next.js 16 App Router", "Tailwind CSS", "Framer Motion", "Sonner", "SQLite", "Lucide Icons"],
+      result: "17 screens · 100% Zero-cost · Live on Vercel",
+      details:
+        "Sprint Kanban board, JQL preset engine, automation rule builder, live standup timer mode, 1-click squad persona switcher, and full mobile responsive views.",
+      links: [
+        { label: "Live App", url: "https://apex-agile.vercel.app" },
+        { label: "GitHub", url: "https://github.com/layyzee/apex-agile" },
+      ],
+      featured: true,
+    },
     {
       id: "recoup",
       title: "SlotCraft Clinic SaaS",
