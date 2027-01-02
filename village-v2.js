@@ -588,8 +588,8 @@ const BASE_DEVICE_PIXEL_RATIO = window.devicePixelRatio || 1;
 let browserZoom = 1;
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isTouch ? 1.5 : 2));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
-renderer.toneMapping = THREE.NoToneMapping;
-renderer.toneMappingExposure = 1.0;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.04;
 renderer.shadowMap.enabled = !LOW ? true : true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -607,7 +607,9 @@ const MAX_DISTANCE = isTouch ? 94 : 98;
 const PAN_BOUND = 7;
 
 let target = HOME_TARGET.clone();
+let desiredTarget = HOME_TARGET.clone();
 let distance = HOME_DISTANCE;
+let desiredDistance = HOME_DISTANCE;
 let cameraGoal = null;
 let introT = reduceMotion || STILL ? 1 : 0;
 let introFrom = HOME_DISTANCE * 1.22;
@@ -629,6 +631,8 @@ function toLocal(clientX, clientY) {
 function updateCamera() {
   target.x = clamp(target.x, -PAN_BOUND, PAN_BOUND);
   target.z = clamp(target.z, -PAN_BOUND, PAN_BOUND);
+  desiredTarget.x = clamp(desiredTarget.x, -PAN_BOUND, PAN_BOUND);
+  desiredTarget.z = clamp(desiredTarget.z, -PAN_BOUND, PAN_BOUND);
   camera.position.copy(target).addScaledVector(CAM_DIR, distance);
   camera.lookAt(target);
 }
@@ -657,30 +661,85 @@ function canvasTexture(c, repeat = null) {
   return t;
 }
 
+function valueNoise2D(x, y, seed = 17) {
+  const xi = Math.floor(x);
+  const yi = Math.floor(y);
+  const xf = x - xi;
+  const yf = y - yi;
+  const hash = (ix, iy) => {
+    let n = (ix * 374761393 + iy * 668265263 + seed * 1442695041) | 0;
+    n = (n ^ (n >> 13)) * 1274126177;
+    return ((n ^ (n >> 16)) >>> 0) / 4294967295;
+  };
+  const u = xf * xf * (3 - 2 * xf);
+  const v = yf * yf * (3 - 2 * yf);
+  const a = hash(xi, yi);
+  const b = hash(xi + 1, yi);
+  const c = hash(xi, yi + 1);
+  const d = hash(xi + 1, yi + 1);
+  return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + d * u) * v;
+}
+
+function fbm2D(x, y, seed = 17) {
+  return (
+    valueNoise2D(x, y, seed) * 0.55 +
+    valueNoise2D(x * 2.1, y * 2.1, seed + 31) * 0.3 +
+    valueNoise2D(x * 4.3, y * 4.3, seed + 73) * 0.15
+  );
+}
+
 function grassTexture() {
   const { c, ctx } = makeCanvas(256, 256);
   const r = mulberry32(88);
-  ctx.fillStyle = "#94d24f";
-  ctx.fillRect(0, 0, 256, 256);
-
-  // Soft, irregular colour patches instead of a checkerboard.
-  for (let i = 0; i < 54; i++) {
-    const x = r() * 256;
-    const y = r() * 256;
-    const rx = 14 + r() * 46;
-    const ry = 8 + r() * 28;
-    ctx.fillStyle = r() > 0.5 ? "rgba(112,182,52,.26)" : "rgba(190,232,116,.26)";
-    ctx.beginPath();
-    ctx.ellipse(x, y, rx, ry, r() * Math.PI, 0, Math.PI * 2);
-    ctx.fill();
+  const tile = 32; // 8x8 Clash tile grid per repeat
+  // Muted olive-green Clash grass with organic per-tile & per-pixel FBM noise
+  for (let gx = 0; gx < 8; gx++) {
+    for (let gy = 0; gy < 8; gy++) {
+      const even = (gx + gy) % 2 === 0;
+      const n = fbm2D(gx * 0.65, gy * 0.65, 42);
+      const lShift = Math.round((n - 0.5) * 14);
+      const baseR = (even ? 114 : 103) + lShift;
+      const baseG = (even ? 158 : 144) + lShift;
+      const baseB = (even ? 56 : 50) + Math.round(lShift * 0.5);
+      ctx.fillStyle = `rgb(${baseR},${baseG},${baseB})`;
+      ctx.fillRect(gx * tile, gy * tile, tile, tile);
+      // Subtle Clash tile groove
+      ctx.strokeStyle = "rgba(38, 66, 18, 0.22)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(gx * tile + 0.5, gy * tile + 0.5, tile - 1, tile - 1);
+    }
   }
 
-  // Fine blades and warm specks.
-  for (let i = 0; i < 360; i++) {
-    ctx.fillStyle = r() > 0.56 ? "rgba(60,112,28,.22)" : "rgba(219,248,156,.2)";
-    ctx.fillRect(Math.floor(r() * 256), Math.floor(r() * 256), 1, 1 + (r() > 0.75 ? 2 : 0));
+  // Organic FBM blotches + fine grass blades so no tile is flat
+  for (let i = 0; i < 420; i++) {
+    const x = Math.floor(r() * 256);
+    const y = Math.floor(r() * 256);
+    ctx.fillStyle = r() > 0.52 ? "rgba(54, 92, 24, 0.22)" : "rgba(182, 214, 112, 0.16)";
+    ctx.fillRect(x, y, 1 + (r() > 0.7 ? 1 : 0), 1 + (r() > 0.65 ? 2 : 0));
   }
   return canvasTexture(c, 5);
+}
+
+function dirtPathTexture() {
+  const { c, ctx } = makeCanvas(256, 256);
+  const r = mulberry32(193);
+  ctx.fillStyle = "#c7ae78";
+  ctx.fillRect(0, 0, 256, 256);
+  for (let y = 0; y < 256; y += 8) {
+    for (let x = 0; x < 256; x += 8) {
+      const n = fbm2D(x * 0.04, y * 0.04, 99);
+      const d = Math.round((n - 0.5) * 24);
+      ctx.fillStyle = `rgb(${199 + d},${174 + d},${120 + Math.round(d * 0.7)})`;
+      ctx.fillRect(x, y, 8, 8);
+    }
+  }
+  for (let i = 0; i < 240; i++) {
+    ctx.fillStyle = r() > 0.5 ? "rgba(110, 82, 46, 0.22)" : "rgba(238, 220, 178, 0.22)";
+    ctx.beginPath();
+    ctx.arc(r() * 256, r() * 256, 1 + r() * 2.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  return canvasTexture(c, 4);
 }
 
 function skyTexture() {
@@ -1152,8 +1211,251 @@ function blueprintTexture(label) {
   return canvasTexture(c);
 }
 
+/* Hand-painted Clash-style canvas textures for stone, timber, shingles, plaster & contact shadows */
+function paintedStoneTexture(baseHex, darkHex, mortarHex, repeat = 2) {
+  const { c, ctx } = makeCanvas(256, 256);
+  ctx.fillStyle = mortarHex;
+  ctx.fillRect(0, 0, 256, 256);
+  const rows = 4;
+  const rowH = 256 / rows;
+  for (let r = 0; r < rows; r++) {
+    const cols = 3 + (r % 2);
+    const colW = 256 / cols;
+    const offset = (r % 2) * (colW * 0.45);
+    for (let col = -1; col <= cols; col++) {
+      const x = col * colW + offset + 3;
+      const y = r * rowH + 3;
+      const w = colW - 6;
+      const h = rowH - 6;
+      ctx.fillStyle = (r + col) % 2 === 0 ? baseHex : darkHex;
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, 7);
+      ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,0.14)";
+      ctx.fillRect(x + 4, y + 3, w - 8, 5);
+      ctx.fillStyle = "rgba(0,0,0,0.12)";
+      ctx.fillRect(x + 4, y + h - 7, w - 8, 4);
+    }
+  }
+  return canvasTexture(c, repeat);
+}
+
+function paintedWoodTexture(baseHex, darkHex, lightHex, repeat = 2) {
+  const { c, ctx } = makeCanvas(256, 256);
+  ctx.fillStyle = baseHex;
+  ctx.fillRect(0, 0, 256, 256);
+  const planks = 6;
+  const ph = 256 / planks;
+  for (let i = 0; i < planks; i++) {
+    const y = i * ph;
+    ctx.fillStyle = i % 2 === 0 ? baseHex : lightHex;
+    ctx.fillRect(0, y + 2, 256, ph - 4);
+    ctx.fillStyle = darkHex;
+    ctx.fillRect(0, y, 256, 3);
+    ctx.fillStyle = "rgba(60,30,10,0.16)";
+    for (let g = 0; g < 6; g++) {
+      const gy = y + 7 + ((g * 7 + i * 3) % Math.max(8, ph - 12));
+      ctx.fillRect((g * 41 + i * 29) % 180, gy, 54, 2);
+    }
+  }
+  return canvasTexture(c, repeat);
+}
+
+function roofShingleTexture(baseHex, lightHex, darkHex, repeat = 3) {
+  const { c, ctx } = makeCanvas(256, 256);
+  ctx.fillStyle = darkHex;
+  ctx.fillRect(0, 0, 256, 256);
+  const rows = 6;
+  const cols = 5;
+  const rw = 256 / cols;
+  const rh = 256 / rows;
+  for (let r = 0; r < rows; r++) {
+    const off = (r % 2) * (rw * 0.5);
+    for (let col = -1; col <= cols; col++) {
+      const x = col * rw + off + 2;
+      const y = r * rh + 2;
+      ctx.fillStyle = (r + col) % 3 === 0 ? lightHex : baseHex;
+      ctx.beginPath();
+      ctx.roundRect(x, y, rw - 4, rh - 3, [4, 4, 12, 12]);
+      ctx.fill();
+      ctx.fillStyle = "rgba(0,0,0,0.22)";
+      ctx.fillRect(x + 3, y + rh - 7, rw - 10, 3);
+      ctx.fillStyle = "rgba(255,255,255,0.14)";
+      ctx.fillRect(x + 4, y + 3, rw - 12, 3);
+    }
+  }
+  return canvasTexture(c, repeat);
+}
+
+function paintedPlasterTexture(baseHex, warmHex, repeat = 2) {
+  const { c, ctx } = makeCanvas(128, 128);
+  ctx.fillStyle = baseHex;
+  ctx.fillRect(0, 0, 128, 128);
+  ctx.fillStyle = warmHex;
+  for (let i = 0; i < 42; i++) {
+    const x = (i * 37) % 120;
+    const y = (i * 53) % 120;
+    ctx.beginPath();
+    ctx.ellipse(x, y, 10, 6, (i % 4) * 0.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  return canvasTexture(c, repeat);
+}
+
+let _contactShadowMat = null;
+function getContactShadowMaterial() {
+  if (_contactShadowMat) return _contactShadowMat;
+  const { c, ctx } = makeCanvas(128, 128);
+  const g = ctx.createRadialGradient(64, 64, 12, 64, 64, 62);
+  g.addColorStop(0, "rgba(18, 34, 10, 0.46)");
+  g.addColorStop(0.55, "rgba(18, 34, 10, 0.22)");
+  g.addColorStop(1, "rgba(18, 34, 10, 0)");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  const tex = canvasTexture(c);
+  _contactShadowMat = new THREE.MeshBasicMaterial({
+    map: tex,
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+  });
+  return _contactShadowMat;
+}
+
+function addContactShadow(parent, rx, rz = rx, y = 0.025) {
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(rx * 2, rz * 2), getContactShadowMaterial());
+  m.rotation.x = -Math.PI / 2;
+  m.position.y = y;
+  m.renderOrder = 1;
+  parent.add(m);
+  return m;
+}
+
+/* Procedural Normal & Roughness Map Generators (Techniques 2 & 3) */
+function canvasToNormalTexture(srcCanvas, strength = 1.6, repeat = 1) {
+  const w = srcCanvas.width;
+  const h = srcCanvas.height;
+  const srcCtx = srcCanvas.getContext("2d");
+  const src = srcCtx.getImageData(0, 0, w, h).data;
+  const { c, ctx } = makeCanvas(w, h);
+  const out = ctx.createImageData(w, h);
+  const dst = out.data;
+
+  const lum = (x, y) => {
+    const wx = ((x % w) + w) % w;
+    const wy = ((y % h) + h) % h;
+    const idx = (wy * w + wx) * 4;
+    return (src[idx] * 0.299 + src[idx + 1] * 0.587 + src[idx + 2] * 0.114) / 255;
+  };
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const tl = lum(x - 1, y - 1);
+      const t = lum(x, y - 1);
+      const tr = lum(x + 1, y - 1);
+      const l = lum(x - 1, y);
+      const r = lum(x + 1, y);
+      const bl = lum(x - 1, y + 1);
+      const b = lum(x, y + 1);
+      const br = lum(x + 1, y + 1);
+
+      const dx = (tr + 2 * r + br - (tl + 2 * l + bl)) * strength;
+      const dy = (bl + 2 * b + br - (tl + 2 * t + tr)) * strength;
+      let nx = -dx;
+      let ny = -dy;
+      let nz = 1.0;
+      const invLen = 1 / Math.hypot(nx, ny, nz);
+      nx *= invLen;
+      ny *= invLen;
+      nz *= invLen;
+
+      const i = (y * w + x) * 4;
+      dst[i] = Math.round((nx * 0.5 + 0.5) * 255);
+      dst[i + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+      dst[i + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+      dst[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(out, 0, 0);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  if (repeat) {
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(repeat, repeat);
+  }
+  return tex;
+}
+
+function canvasToRoughnessTexture(srcCanvas, minR = 0.68, maxR = 0.96, repeat = 1) {
+  const w = srcCanvas.width;
+  const h = srcCanvas.height;
+  const src = srcCanvas.getContext("2d").getImageData(0, 0, w, h).data;
+  const { c, ctx } = makeCanvas(w, h);
+  const out = ctx.createImageData(w, h);
+  const dst = out.data;
+  for (let i = 0; i < src.length; i += 4) {
+    const lum = (src[i] * 0.299 + src[i + 1] * 0.587 + src[i + 2] * 0.114) / 255;
+    // Darker mortar/seams -> rougher; raised faces -> slightly smoother
+    const rVal = Math.round((maxR - lum * (maxR - minR)) * 255);
+    dst[i] = dst[i + 1] = dst[i + 2] = rVal;
+    dst[i + 3] = 255;
+  }
+  ctx.putImageData(out, 0, 0);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.NoColorSpace;
+  if (repeat) {
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(repeat, repeat);
+  }
+  return tex;
+}
+
+function brushedMetalRoughnessTexture(baseR = 0.24, span = 0.14) {
+  const { c, ctx } = makeCanvas(128, 128);
+  for (let y = 0; y < 128; y += 2) {
+    const n = fbm2D(y * 0.15, 3.1, 77);
+    const v = Math.round((baseR + n * span) * 255);
+    ctx.fillStyle = `rgb(${v},${v},${v})`;
+    ctx.fillRect(0, y, 128, 2);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+function makePaintedPBRSet(tex, repeat, normalStrength = 1.6, minR = 0.72, maxR = 0.96) {
+  return {
+    map: tex,
+    normalMap: canvasToNormalTexture(tex.image, normalStrength, repeat),
+    roughnessMap: canvasToRoughnessTexture(tex.image, minR, maxR, repeat),
+  };
+}
+
+const GOLD_ROUGH_TEX = brushedMetalRoughnessTexture(0.2, 0.16);
+const GRASS_TEX = grassTexture();
+const PATH_TEX = dirtPathTexture();
+const STONE_PBR = makePaintedPBRSet(paintedStoneTexture("#d8d0bd", "#c4bba6", "#7a7264", 2), 2, 1.8, 0.76, 0.97);
+const STONE_DARK_PBR = makePaintedPBRSet(paintedStoneTexture("#a69e8e", "#918979", "#5c5549", 2), 2, 1.9, 0.78, 0.98);
+const STONE_DEEP_PBR = makePaintedPBRSet(paintedStoneTexture("#7f7769", "#6b6356", "#464037", 2), 2, 1.9, 0.82, 0.98);
+const WOOD_PBR = makePaintedPBRSet(paintedWoodTexture("#b37b3f", "#73481f", "#c68b4b", 2), 2, 1.4, 0.74, 0.94);
+const WOOD_DARK_PBR = makePaintedPBRSet(paintedWoodTexture("#7d4f25", "#4c2d12", "#8e5c2e", 2), 2, 1.5, 0.78, 0.96);
+const WOOD_LIGHT_PBR = makePaintedPBRSet(paintedWoodTexture("#d19452", "#9e6931", "#dfa362", 2), 2, 1.3, 0.72, 0.92);
+const ROOF_RED_PBR = makePaintedPBRSet(roofShingleTexture("#da463c", "#eb5a4f", "#9e2b24", 3), 3, 1.8, 0.65, 0.9);
+const ROOF_RED_DARK_PBR = makePaintedPBRSet(roofShingleTexture("#ab3129", "#be3d34", "#761d17", 3), 3, 1.8, 0.7, 0.92);
+const ROOF_BLUE_PBR = makePaintedPBRSet(roofShingleTexture("#3f7cd9", "#5491eb", "#27549e", 3), 3, 1.8, 0.65, 0.9);
+const ROOF_BLUE_DARK_PBR = makePaintedPBRSet(roofShingleTexture("#2c5ca8", "#396dc0", "#1b3d75", 3), 3, 1.8, 0.7, 0.92);
+
 const M = {
-  grass: new THREE.MeshStandardMaterial({ map: grassTexture(), roughness: 1, metalness: 0 }),
+  grass: new THREE.MeshStandardMaterial({
+    map: GRASS_TEX,
+    normalMap: canvasToNormalTexture(GRASS_TEX.image, 0.8, 5),
+    normalScale: new THREE.Vector2(0.45, 0.45),
+    roughness: 0.96,
+    metalness: 0,
+  }),
   hedge: new THREE.MeshStandardMaterial({ color: 0x4b7f3b, roughness: 1 }),
   forestFloor: new THREE.MeshStandardMaterial({
     map: forestFloorTexture(),
@@ -1161,24 +1463,88 @@ const M = {
     opacity: 0.86,
     roughness: 1,
   }),
-  path: new THREE.MeshStandardMaterial({ color: 0xc9b17c, roughness: 0.96, metalness: 0 }),
-  terrain: new THREE.MeshStandardMaterial({ color: 0x68a64a, roughness: 1, metalness: 0 }),
+  path: new THREE.MeshStandardMaterial({
+    map: PATH_TEX,
+    normalMap: canvasToNormalTexture(PATH_TEX.image, 0.9, 4),
+    normalScale: new THREE.Vector2(0.4, 0.4),
+    roughness: 0.95,
+    metalness: 0,
+  }),
+  terrain: new THREE.MeshStandardMaterial({ color: 0x5c8f36, roughness: 1, metalness: 0 }),
   earthSide: new THREE.MeshStandardMaterial({ map: earthSideTexture(), roughness: 1, metalness: 0 }),
-  dirt: new THREE.MeshStandardMaterial({ color: 0xc9a36b, roughness: 1, metalness: 0 }),
-  dirtDark: new THREE.MeshStandardMaterial({ color: 0xa97f4b, roughness: 1 }),
-  stone: new THREE.MeshStandardMaterial({ color: 0xcfc8b6, roughness: 0.92, metalness: 0 }),
-  stoneDark: new THREE.MeshStandardMaterial({ color: 0x9d9586, roughness: 0.95, metalness: 0 }),
-  stoneDeep: new THREE.MeshStandardMaterial({ color: 0x766f62, roughness: 0.98 }),
-  wood: new THREE.MeshStandardMaterial({ color: 0xb07a3e, roughness: 0.9, metalness: 0 }),
-  woodDark: new THREE.MeshStandardMaterial({ color: 0x7a4e25, roughness: 0.92 }),
-  woodLight: new THREE.MeshStandardMaterial({ color: 0xcf9250, roughness: 0.88 }),
-  cream: new THREE.MeshStandardMaterial({ color: 0xf6ebd0, roughness: 0.85 }),
-  roofRed: new THREE.MeshStandardMaterial({ color: 0xd8453b, roughness: 0.78, metalness: 0.02 }),
-  roofRedDark: new THREE.MeshStandardMaterial({ color: 0xa82f28, roughness: 0.84 }),
-  roofBlue: new THREE.MeshStandardMaterial({ color: 0x3e7bd9, roughness: 0.78 }),
-  roofBlueDark: new THREE.MeshStandardMaterial({ color: 0x2c5ca8, roughness: 0.84 }),
-  gold: new THREE.MeshStandardMaterial({ color: 0xffc83a, roughness: 0.58, metalness: 0.15 }),
-  goldDark: new THREE.MeshStandardMaterial({ color: 0xd99a1e, roughness: 0.66, metalness: 0.1 }),
+  dirt: new THREE.MeshStandardMaterial({ map: PATH_TEX, color: 0xe6d3aa, roughness: 0.96, metalness: 0 }),
+  dirtDark: new THREE.MeshStandardMaterial({ color: 0x9b7444, roughness: 0.98 }),
+  stone: new THREE.MeshStandardMaterial({
+    ...STONE_PBR,
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    color: 0xffffff,
+    roughness: 1,
+    metalness: 0,
+  }),
+  stoneDark: new THREE.MeshStandardMaterial({
+    ...STONE_DARK_PBR,
+    normalScale: new THREE.Vector2(0.9, 0.9),
+    color: 0xffffff,
+    roughness: 1,
+    metalness: 0,
+  }),
+  stoneDeep: new THREE.MeshStandardMaterial({
+    ...STONE_DEEP_PBR,
+    normalScale: new THREE.Vector2(0.9, 0.9),
+    color: 0xffffff,
+    roughness: 1,
+  }),
+  wood: new THREE.MeshStandardMaterial({
+    ...WOOD_PBR,
+    normalScale: new THREE.Vector2(0.65, 0.65),
+    color: 0xffffff,
+    roughness: 1,
+    metalness: 0,
+  }),
+  woodDark: new THREE.MeshStandardMaterial({
+    ...WOOD_DARK_PBR,
+    normalScale: new THREE.Vector2(0.7, 0.7),
+    color: 0xffffff,
+    roughness: 1,
+  }),
+  woodLight: new THREE.MeshStandardMaterial({
+    ...WOOD_LIGHT_PBR,
+    normalScale: new THREE.Vector2(0.6, 0.6),
+    color: 0xffffff,
+    roughness: 1,
+  }),
+  cream: new THREE.MeshStandardMaterial({
+    map: paintedPlasterTexture("#f7ecd2", "rgba(229, 211, 173, 0.45)", 2),
+    color: 0xffffff,
+    roughness: 0.88,
+  }),
+  roofRed: new THREE.MeshStandardMaterial({
+    ...ROOF_RED_PBR,
+    normalScale: new THREE.Vector2(0.9, 0.9),
+    color: 0xffffff,
+    roughness: 1,
+    metalness: 0.02,
+  }),
+  roofRedDark: new THREE.MeshStandardMaterial({
+    ...ROOF_RED_DARK_PBR,
+    normalScale: new THREE.Vector2(0.9, 0.9),
+    color: 0xffffff,
+    roughness: 1,
+  }),
+  roofBlue: new THREE.MeshStandardMaterial({
+    ...ROOF_BLUE_PBR,
+    normalScale: new THREE.Vector2(0.9, 0.9),
+    color: 0xffffff,
+    roughness: 1,
+  }),
+  roofBlueDark: new THREE.MeshStandardMaterial({
+    ...ROOF_BLUE_DARK_PBR,
+    normalScale: new THREE.Vector2(0.9, 0.9),
+    color: 0xffffff,
+    roughness: 1,
+  }),
+  gold: new THREE.MeshStandardMaterial({ color: 0xffc83a, roughness: 0.34, roughnessMap: GOLD_ROUGH_TEX, metalness: 0.78 }),
+  goldDark: new THREE.MeshStandardMaterial({ color: 0xd99a1e, roughness: 0.4, roughnessMap: GOLD_ROUGH_TEX, metalness: 0.74 }),
   obsidian: new THREE.MeshStandardMaterial({ color: 0x181e2b, roughness: 0.35, metalness: 0.65 }),
   obsidianDark: new THREE.MeshStandardMaterial({ color: 0x0c121d, roughness: 0.45, metalness: 0.75 }),
   gigaCrystal: new THREE.MeshStandardMaterial({
@@ -1193,13 +1559,15 @@ const M = {
   gigaGold: new THREE.MeshStandardMaterial({
     color: 0xffca28,
     emissive: 0xffa000,
-    emissiveIntensity: 0.4,
-    roughness: 0.22,
+    emissiveIntensity: 0.38,
+    roughness: 0.24,
+    roughnessMap: GOLD_ROUGH_TEX,
     metalness: 0.88,
   }),
   gigaGoldDark: new THREE.MeshStandardMaterial({
     color: 0xb78103,
-    roughness: 0.38,
+    roughness: 0.36,
+    roughnessMap: GOLD_ROUGH_TEX,
     metalness: 0.82,
   }),
   energyRune: new THREE.MeshStandardMaterial({
@@ -1236,8 +1604,9 @@ const M = {
   water: new THREE.MeshStandardMaterial({
     map: WATER_TEX,
     color: 0xb9f2f2,
-    roughness: 0.26,
-    metalness: 0.08,
+    roughness: 0.12,
+    metalness: 0.15,
+    envMapIntensity: 1.35,
   }),
   waterDeep: new THREE.MeshStandardMaterial({
     map: WATER_TEX,
@@ -1288,10 +1657,26 @@ const M = {
   shirt: new THREE.MeshStandardMaterial({ color: 0x3e7bd9, roughness: 0.9 }),
   pants: new THREE.MeshStandardMaterial({ color: 0x6b4624, roughness: 0.95 }),
   hat: new THREE.MeshStandardMaterial({ color: 0xffc83a, roughness: 0.65 }),
-  roofBrown: new THREE.MeshStandardMaterial({ color: 0x9f5a32, roughness: 0.82 }),
-  roofBrownDark: new THREE.MeshStandardMaterial({ color: 0x764020, roughness: 0.88 }),
-  roofTeal: new THREE.MeshStandardMaterial({ color: 0x2e9d9a, roughness: 0.76 }),
-  roofTealDark: new THREE.MeshStandardMaterial({ color: 0x1e6f70, roughness: 0.84 }),
+  roofBrown: new THREE.MeshStandardMaterial({
+    map: roofShingleTexture("#a35c33", "#b86d41", "#6d3a1c", 3),
+    color: 0xffffff,
+    roughness: 0.82,
+  }),
+  roofBrownDark: new THREE.MeshStandardMaterial({
+    map: roofShingleTexture("#784121", "#8c4f2b", "#4e2812", 3),
+    color: 0xffffff,
+    roughness: 0.88,
+  }),
+  roofTeal: new THREE.MeshStandardMaterial({
+    map: roofShingleTexture("#2e9d9a", "#3db5b2", "#1c6b69", 3),
+    color: 0xffffff,
+    roughness: 0.76,
+  }),
+  roofTealDark: new THREE.MeshStandardMaterial({
+    map: roofShingleTexture("#1e6f70", "#298687", "#11494a", 3),
+    color: 0xffffff,
+    roughness: 0.84,
+  }),
   elixir: new THREE.MeshStandardMaterial({ color: 0x9a5bd8, roughness: 0.68 }),
   elixirDark: new THREE.MeshStandardMaterial({ color: 0x653b9d, roughness: 0.78 }),
   glass: new THREE.MeshStandardMaterial({
@@ -1514,38 +1899,137 @@ function buildSky() {
 
 }
 
-function buildLights() {
-  scene.add(new THREE.HemisphereLight(0xd8f1ff, 0x7d9b52, 0.86));
-  scene.add(new THREE.AmbientLight(0xffffff, 0.13));
+let sunLight = null;
+let hemiLight = null;
 
-  const sun = new THREE.DirectionalLight(0xfff2d0, 1.1);
+function buildLights() {
+  // Technique 5: Procedural bright daytime HDRI environment map for gold & crystal reflections
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envScene = new THREE.Scene();
+  envScene.add(new THREE.HemisphereLight(0x8fd8ff, 0x5d8b37, 1.35));
+  const envSky = new THREE.Mesh(
+    new THREE.SphereGeometry(20, 16, 12),
+    new THREE.MeshBasicMaterial({ color: 0x9be0ff, side: THREE.BackSide })
+  );
+  const envSunDisc = new THREE.Mesh(
+    new THREE.SphereGeometry(2.6, 12, 8),
+    new THREE.MeshBasicMaterial({ color: 0xfff5d6 })
+  );
+  envSunDisc.position.set(-10, 16, 8);
+  envScene.add(envSky, envSunDisc);
+  const envRT = pmrem.fromScene(envScene, 0.04);
+  scene.environment = envRT.texture;
+  scene.environmentIntensity = 0.62;
+  pmrem.dispose();
+
+  hemiLight = new THREE.HemisphereLight(0x9bdcff, 0x4b7732, 0.7);
+  scene.add(hemiLight);
+  scene.add(new THREE.AmbientLight(0xffffff, 0.08));
+
+  // Technique 6: Single directional sun with tight soft shadow frustum (mobile-friendly)
+  const sun = new THREE.DirectionalLight(0xffe8b8, 1.52);
+  sunLight = sun;
   sun.position.set(-20, 32, 16);
   sun.target.position.set(0, 0, 0);
   sun.castShadow = true;
-  const sm = LOW ? 1024 : 2048;
+  const sm = LOW || isTouch ? 1024 : 2048;
   sun.shadow.mapSize.set(sm, sm);
-  sun.shadow.camera.left = -36;
-  sun.shadow.camera.right = 36;
-  sun.shadow.camera.top = 36;
-  sun.shadow.camera.bottom = -36;
+  sun.shadow.camera.left = -28;
+  sun.shadow.camera.right = 28;
+  sun.shadow.camera.top = 28;
+  sun.shadow.camera.bottom = -28;
   sun.shadow.camera.near = 1;
-  sun.shadow.camera.far = 120;
-  sun.shadow.bias = -0.0004;
-  sun.shadow.normalBias = 0.035;
+  sun.shadow.camera.far = 110;
+  sun.shadow.bias = -0.0005;
+  sun.shadow.normalBias = 0.025;
   scene.add(sun, sun.target);
 
-  const fill = new THREE.DirectionalLight(0x9ed8ff, 0.26);
+  const fill = new THREE.DirectionalLight(0x9ed8ff, 0.22);
   fill.position.set(22, 14, -18);
   scene.add(fill);
 
-  // Camera-side fill keeps the facades bright instead of crushing them to black.
-  const front = new THREE.DirectionalLight(0xfff7e6, 0.3);
+  // Subtle camera-side fill keeps facades readable without flattening 3D shadows.
+  const front = new THREE.DirectionalLight(0xfff5dc, 0.18);
   front.position.set(24, 20, 30);
   scene.add(front);
 
-  const rim = new THREE.DirectionalLight(0xffd28a, 0.16);
+  const rim = new THREE.DirectionalLight(0xffcf75, 0.28);
   rim.position.set(12, 8, 26);
   scene.add(rim);
+}
+
+const cocClouds = [];
+const cocMotes = [];
+
+function buildClouds() {
+  if (LOW) return;
+  const cloudMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.95,
+    metalness: 0,
+    transparent: true,
+    opacity: 0.86,
+  });
+  for (let i = 0; i < 7; i++) {
+    const cg = new THREE.Group();
+    const puffs = 3 + (i % 3);
+    for (let p = 0; p < puffs; p++) {
+      const r = 1.4 + rand() * 1.4;
+      const m = new THREE.Mesh(new THREE.SphereGeometry(r, 8, 6), cloudMat);
+      m.position.set((p - puffs / 2) * 1.6, (rand() - 0.5) * 0.6, (rand() - 0.5) * 1.1);
+      m.scale.set(1.35, 0.62, 1.0);
+      cg.add(m);
+    }
+    const baseZ = -34 + i * 11 + (rand() - 0.5) * 4;
+    const baseX = -52 + i * 16;
+    const baseY = 22 + rand() * 5;
+    cg.position.set(baseX, baseY, baseZ);
+    scene.add(cg);
+    cocClouds.push({ mesh: cg, speed: 0.55 + rand() * 0.45, baseY, phase: rand() * 6.28 });
+  }
+}
+
+let cocPoints = null;
+let cocPointBase = null;
+
+function buildMotes() {
+  if (LOW) return;
+  // Technique 9: Single capped THREE.Points system (60 particles: pollen, sparkles, elixir bubbles)
+  const count = 60;
+  const positions = new Float32Array(count * 3);
+  const colors = new Float32Array(count * 3);
+  cocPointBase = [];
+  const cGold = new THREE.Color(0xffe066);
+  const cElixir = new THREE.Color(0xe879f9);
+  const cCyan = new THREE.Color(0x38bdf8);
+
+  for (let i = 0; i < count; i++) {
+    const angle = rand() * Math.PI * 2;
+    const radius = 1.5 + rand() * 14.5;
+    const bx = Math.cos(angle) * radius;
+    const bz = Math.sin(angle) * radius;
+    const by = 0.6 + rand() * 4.8;
+    positions[i * 3] = bx;
+    positions[i * 3 + 1] = by;
+    positions[i * 3 + 2] = bz;
+    const col = i % 3 === 0 ? cElixir : i % 3 === 1 ? cCyan : cGold;
+    colors[i * 3] = col.r;
+    colors[i * 3 + 1] = col.g;
+    colors[i * 3 + 2] = col.b;
+    cocPointBase.push({ bx, by, bz, speed: 0.45 + rand() * 0.65, phase: rand() * 6.28 });
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  const mat = new THREE.PointsMaterial({
+    size: 0.24,
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.82,
+    depthWrite: false,
+  });
+  cocPoints = new THREE.Points(geo, mat);
+  scene.add(cocPoints);
 }
 
 /* ------------------------------------------------------------------ */
@@ -4394,18 +4878,21 @@ function makeTree(x, z, scale = 1, outlined = false, yBase = 0) {
   g.position.set(x, yBase, z);
   g.scale.setScalar(scale);
   scene.add(g);
-  cyl(g, 0.16, 0.24, 1.5, 7, M.trunk, 0, 0.75, 0, {
+  if (yBase === 0) addContactShadow(g, 1.15, 1.15, 0.02);
+  cyl(g, 0.16, 0.25, 1.5, 7, M.trunk, 0, 0.75, 0, {
     r: 0.06,
     outline: outlined,
     outlineScale: 1.04,
   });
-  const f1 = sphere(g, 0.95, 9, M.leaf, 0, 1.85, 0, {
+  // Layered 4-cluster CoC canopy: darker underside, main mid, bright sunlit crown
+  sphere(g, 0.76, 8, M.leafDark, 0.48, 1.48, -0.18, { outline: false });
+  sphere(g, 0.72, 8, M.leafDark, -0.45, 1.52, -0.22, { outline: false });
+  const f1 = sphere(g, 0.96, 9, M.leaf, 0, 1.88, 0, {
     outline: outlined,
     outlineScale: 1.035,
   });
-  f1.scale.set(1, 0.95, 1);
-  sphere(g, 0.7, 8, M.leafLight, -0.48, 1.55, 0.2, { outline: false });
-  sphere(g, 0.62, 8, M.leafDark, 0.52, 1.5, -0.16, { outline: false });
+  f1.scale.set(1.04, 0.92, 1.04);
+  sphere(g, 0.64, 8, M.leafLight, -0.28, 2.28, 0.24, { outline: false });
   return g;
 }
 
@@ -4550,11 +5037,7 @@ function buildProps() {
   makeFence(2.62, 7.9, Math.PI / 2, 2);
   makeFence(2.62, 11.1, Math.PI / 2, 2);
 
-  // Two small market stalls: one off the east path, one on the open
-  // foreground lawn so the south-west side of the island is not bare.
-  makeMarketStall(-16.2, 8.2, -0.55, M.roofRed);
-  makeMarketStall(11.2, 8.4, -0.2, M.roofBlue);
-
+  // Remove colliding inner market stalls so Clash collectors & storages sit cleanly.
   // Boulders frame the Clan Castle's rocky side.
   for (const [x, z, s] of [
     [13.4, 11.4, 1.0],
@@ -4599,258 +5082,119 @@ function buildTownHall() {
   g.position.set(0, 0, 0);
   scene.add(g);
 
-  // 1. Massive Stepped Obsidian Plinth & Base Foundation
-  // Ground Tier
-  rbox(g, 6.8, 0.45, 6.4, M.obsidianDark, 0, 0.22, 0, {
-    r: 0.16,
-    outline: true,
-    outlineScale: 1.02,
-  });
-  // Upper Plinth Tier
-  rbox(g, 5.9, 0.38, 5.5, M.obsidian, 0, 0.62, 0, {
-    r: 0.14,
-    outline: true,
-    outlineScale: 1.02,
-  });
+  // 1. Classic Clash Stepped Stone & Timber Plinth
+  rbox(g, 6.8, 0.45, 6.4, M.stoneDeep, 0, 0.22, 0, { r: 0.14, outline: true, outlineScale: 1.02 });
+  rbox(g, 5.9, 0.38, 5.5, M.stoneDark, 0, 0.62, 0, { r: 0.12, outline: true, outlineScale: 1.02 });
 
-  // Heavy Gold Corner Anchor Blocks with Pyramid Spikes
+  // Heavy Gold & Timber Corner Anchor Blocks
   for (const sx of [-1, 1]) {
     for (const sz of [-1, 1]) {
-      rbox(g, 0.95, 0.44, 0.95, M.gigaGold, sx * 2.9, 0.42, sz * 2.7, {
-        r: 0.08,
-        outline: true,
-      });
-      cone(g, 0.35, 0.45, 4, M.gigaGoldDark, sx * 2.9, 0.84, sz * 2.7, { outline: true });
+      rbox(g, 0.95, 0.44, 0.95, M.gigaGold, sx * 2.9, 0.42, sz * 2.7, { r: 0.08, outline: true });
+      cone(g, 0.35, 0.45, 4, M.roofRedDark, sx * 2.9, 0.84, sz * 2.7, { outline: true });
     }
   }
 
-  // Glowing Arcane Energy Channels inset into the foundation floor
-  box(g, 4.8, 0.06, 0.14, M.energyRune, 0, 0.82, 2.7, { cast: false });
-  box(g, 4.8, 0.06, 0.14, M.energyRune, 0, 0.82, -2.7, { cast: false });
-  box(g, 0.14, 0.06, 5.2, M.energyRune, 2.9, 0.82, 0, { cast: false });
-  box(g, 0.14, 0.06, 5.2, M.energyRune, -2.9, 0.82, 0, { cast: false });
-
-  // 2. Ceremonial Approach & Royal Crimson Carpet
+  // 2. Royal Crimson Approach Carpet & Stone Steps
   for (let i = 0; i < 4; i++) {
-    rbox(g, 2.5 - i * 0.14, 0.16, 0.55, M.stoneDark, 0, 0.1 + i * 0.15, 2.85 + i * 0.38, {
-      r: 0.04,
-      outline: i === 0,
-    });
+    rbox(g, 2.5 - i * 0.14, 0.16, 0.55, M.stone, 0, 0.1 + i * 0.15, 2.85 + i * 0.38, { r: 0.04, outline: i === 0 });
   }
-  // Crimson carpet runner
   box(g, 1.45, 0.04, 2.5, M.crimsonCarpet, 0, 0.46, 3.3, { rx: -0.22, cast: false });
-  // Gold carpet borders
   box(g, 0.08, 0.05, 2.5, M.gigaGold, -0.74, 0.46, 3.3, { rx: -0.22, cast: false });
   box(g, 0.08, 0.05, 2.5, M.gigaGold, 0.74, 0.46, 3.3, { rx: -0.22, cast: false });
 
-  // 3. Central Fortress Citadel (Tier 1 Keep)
-  rbox(g, 5.1, 2.7, 4.7, M.obsidianDark, 0, 2.12, 0, {
-    r: 0.16,
-    outline: true,
-    outlineScale: 1.025,
-  });
+  // 3. Central Stone & Timber Keep (Warm Clash Palette)
+  rbox(g, 5.1, 2.7, 4.7, M.stone, 0, 2.12, 0, { r: 0.14, outline: true, outlineScale: 1.025 });
+  box(g, 5.16, 0.18, 4.76, M.woodDark, 0, 1.25, 0, { cast: false });
+  box(g, 5.16, 0.18, 4.76, M.gigaGold, 0, 2.45, 0, { cast: false });
 
-  // Reinforced Titanium/Obsidian Armor Bands
-  box(g, 5.16, 0.16, 4.76, M.gigaGoldDark, 0, 1.25, 0, { cast: false });
-  box(g, 5.16, 0.16, 4.76, M.gigaGoldDark, 0, 2.45, 0, { cast: false });
-
-  // Glowing vertical energy rune conduits carved on fortress walls
-  for (const sx of [-1, 1]) {
-    box(g, 0.12, 2.3, 0.08, M.energyRune, sx * 1.85, 2.15, 2.38, { cast: false });
-    box(g, 0.12, 2.3, 0.08, M.energyRune, sx * 1.85, 2.15, -2.38, { cast: false });
-    box(g, 0.08, 2.3, 0.12, M.energyRune, sx * 2.58, 2.15, 1.3, { cast: false });
-    box(g, 0.08, 2.3, 0.12, M.energyRune, sx * 2.58, 2.15, -1.3, { cast: false });
-  }
-
-  // 4 Corner Fortified Lookout Bastions
+  // 4 Corner Stone Bastions with Crimson Clash Conical Roofs
   for (const sx of [-1, 1]) {
     for (const sz of [-1, 1]) {
-      // Octagonal Bastion Pillar
-      cyl(g, 0.76, 0.86, 3.5, 8, M.obsidian, sx * 2.5, 2.35, sz * 2.3, {
-        outline: true,
-        outlineScale: 1.03,
-      });
-      // Mid-level Gold Girdle Ring
+      cyl(g, 0.74, 0.84, 3.4, 8, M.stoneDark, sx * 2.5, 2.3, sz * 2.3, { outline: true, outlineScale: 1.03 });
       torus(g, 0.82, 0.08, M.gigaGold, sx * 2.5, 2.25, sz * 2.3);
-      // Gilded Crenellated Bastion Cap
-      cyl(g, 0.92, 0.8, 0.55, 8, M.gigaGoldDark, sx * 2.5, 4.15, sz * 2.3, { outline: true });
-      // Glowing Cyan Eye Embrasures
-      sphere(g, 0.16, 8, M.gigaCrystal, sx * 2.5, 4.15, sz * 2.3 + 0.82 * sz, { cast: false });
-      // Conical Spire in Royal Navy
-      cone(g, 0.95, 1.55, 8, M.roofBlueDark, sx * 2.5, 5.05, sz * 2.3, { outline: true });
-      // Gilded Spire Ridge Tip
-      cone(g, 0.38, 0.75, 8, M.gigaGold, sx * 2.5, 5.5, sz * 2.3, { outline: true });
-      // Lightning Rod Needle
-      cyl(g, 0.035, 0.05, 0.85, 6, M.gigaGold, sx * 2.5, 6.05, sz * 2.3, { cast: false });
-      // Apex Glowing Energy Sphere
-      sphere(g, 0.1, 8, M.gigaCrystal, sx * 2.5, 6.52, sz * 2.3, { cast: false });
+      cyl(g, 0.9, 0.78, 0.5, 8, M.gigaGold, sx * 2.5, 4.05, sz * 2.3, { outline: true });
+      cone(g, 1.02, 1.65, 8, M.roofRed, sx * 2.5, 5.05, sz * 2.3, { outline: true });
+      cone(g, 0.36, 0.65, 8, M.gigaGold, sx * 2.5, 5.6, sz * 2.3, { outline: true });
     }
   }
 
-  // 4. Fortified Giga Portcullis & Gateway
-  rbox(g, 1.85, 2.25, 0.55, M.obsidianDark, 0, 1.62, 2.3, { r: 0.1 });
-  rbox(g, 0.32, 2.35, 0.38, M.gigaGoldDark, -0.98, 1.58, 2.36, { r: 0.05 });
-  rbox(g, 0.32, 2.35, 0.38, M.gigaGoldDark, 0.98, 1.58, 2.36, { r: 0.05 });
+  // 4. Timber & Gold Archway Gate
+  rbox(g, 1.85, 2.25, 0.55, M.woodDark, 0, 1.62, 2.3, { r: 0.1 });
+  rbox(g, 0.32, 2.35, 0.38, M.gigaGold, -0.98, 1.58, 2.36, { r: 0.05 });
+  rbox(g, 0.32, 2.35, 0.38, M.gigaGold, 0.98, 1.58, 2.36, { r: 0.05 });
   rbox(g, 2.28, 0.36, 0.38, M.gigaGold, 0, 2.76, 2.36, { r: 0.05, outline: true });
-
-  // Portcullis Iron Grille Spikes
   for (const gx of [-0.6, -0.3, 0, 0.3, 0.6]) {
-    cyl(g, 0.038, 0.038, 1.95, 6, M.gigaGoldDark, gx, 1.52, 2.36);
-  }
-  for (const gy of [0.95, 1.5, 2.05]) {
-    box(g, 1.55, 0.065, 0.055, M.gigaGoldDark, 0, gy, 2.38);
+    cyl(g, 0.038, 0.038, 1.95, 6, M.stoneDeep, gx, 1.52, 2.36);
   }
 
-  // Royal Lion / Titan Crest above Gate
-  sphere(g, 0.3, 8, M.gigaGold, 0, 2.78, 2.55, { cast: false });
-  sphere(g, 0.07, 6, M.gigaCrystal, -0.11, 2.82, 2.75, { cast: false });
-  sphere(g, 0.07, 6, M.gigaCrystal, 0.11, 2.82, 2.75, { cast: false });
-
-  // Interactive Town Hall Banner
+  // Interactive Town Hall 19 Banner
   plane(
     g,
     2.4,
     0.64,
-    new THREE.MeshBasicMaterial({ map: bannerTexture("TOWN HALL 18", "AGILE TITAN CITADEL") }),
+    new THREE.MeshBasicMaterial({ map: bannerTexture("TOWN HALL 19", "BALAJI AGILE CITADEL") }),
     0,
     3.32,
     2.4
   );
 
-  // Twin Arcane Energy Torches / Braziers flanking the Gate
+  // Twin Warm Torch Braziers flanking the Gate
   for (const lx of [-1.55, 1.55]) {
-    cyl(g, 0.14, 0.18, 1.5, 8, M.obsidian, lx, 1.45, 2.45, { outline: true });
-    cyl(g, 0.3, 0.18, 0.35, 8, M.gigaGold, lx, 2.25, 2.45, { outline: true });
-    sphere(g, 0.12, 8, M.gigaCrystal, lx, 2.35, 2.45, { cast: false });
-    glowSprite(g, "#00f5ff", 1.4, lx, 2.4, 2.6, 0.6);
+    cyl(g, 0.14, 0.18, 1.45, 8, M.stoneDark, lx, 1.45, 2.45, { outline: true });
+    cyl(g, 0.28, 0.18, 0.32, 8, M.gigaGold, lx, 2.22, 2.45, { outline: true });
+    sphere(g, 0.14, 8, new THREE.MeshBasicMaterial({ color: 0xffae22 }), lx, 2.38, 2.45, { cast: false });
+    glowSprite(g, "#ffae22", 1.2, lx, 2.42, 2.6, 0.5);
   }
 
-  // 5. Tier 2 Upper Promenade & Crenellated Battlements
-  rbox(g, 4.5, 0.32, 4.1, M.obsidian, 0, 3.58, 0, { r: 0.08, outline: true });
-
-  // Gold Crenellations around the upper deck
+  // 5. Tier 2 Upper Stone & Gold Battlements
+  rbox(g, 4.5, 0.32, 4.1, M.stoneDark, 0, 3.58, 0, { r: 0.08, outline: true });
   for (const bx of [-1.55, -0.78, 0.78, 1.55]) {
     rbox(g, 0.48, 0.38, 0.2, M.gigaGold, bx, 3.88, 2.1, { r: 0.04, outline: true });
     rbox(g, 0.48, 0.38, 0.2, M.gigaGold, bx, 3.88, -2.1, { r: 0.04, outline: true });
   }
 
-  // Upper Citadel Chamber
-  rbox(g, 3.5, 1.95, 3.1, M.obsidianDark, 0, 4.58, 0, {
-    r: 0.12,
-    outline: true,
-    outlineScale: 1.025,
-  });
-
-  // Tactical Command Screen / Monitor on Front
+  // Upper Citadel Chamber (Cream/Stone Clash Keep)
+  rbox(g, 3.5, 1.9, 3.1, M.cream, 0, 4.55, 0, { r: 0.1, outline: true, outlineScale: 1.025 });
   rbox(g, 1.95, 1.18, 0.24, M.gigaGold, 0, 4.58, 1.6, { r: 0.06, outline: true });
-  plane(
-    g,
-    1.7,
-    0.98,
-    new THREE.MeshBasicMaterial({ map: monitorTexture() }),
-    0,
-    4.58,
-    1.73
-  );
-  rbox(g, 2.15, 0.12, 0.3, M.gigaGoldDark, 0, 5.22, 1.62, { r: 0.03 });
+  plane(g, 1.7, 0.98, new THREE.MeshBasicMaterial({ map: monitorTexture() }), 0, 4.58, 1.73);
 
-  // 6. Tier 3 Stepped Gemstone Pagoda Roof
-  // Lower Pagoda Tier
-  rbox(g, 4.2, 0.34, 3.8, M.roofBlueDark, 0, 5.62, 0, {
-    r: 0.06,
-    outline: true,
-    outlineScale: 1.02,
-  });
-  rbox(g, 4.35, 0.12, 3.95, M.gigaGold, 0, 5.48, 0, { r: 0.04 });
-
-  // Mid Pagoda Tier
-  rbox(g, 3.3, 0.45, 3.0, M.roofBlue, 0, 5.96, 0, {
-    r: 0.08,
-    outline: true,
-    outlineScale: 1.02,
-  });
-  rbox(g, 3.45, 0.12, 3.15, M.gigaGold, 0, 5.76, 0, { r: 0.04 });
-
-  // Upper Pagoda Tier
-  rbox(g, 2.4, 0.5, 2.2, M.roofBlueDark, 0, 6.38, 0, {
-    r: 0.08,
-    outline: true,
-    outlineScale: 1.02,
-  });
-  rbox(g, 2.55, 0.12, 2.35, M.gigaGold, 0, 6.16, 0, { r: 0.04 });
+  // 6. Tier 3 Classic Clash Crimson & Gold Pitched Roof
+  rbox(g, 4.2, 0.36, 3.8, M.roofRedDark, 0, 5.58, 0, { r: 0.06, outline: true, outlineScale: 1.02 });
+  rbox(g, 4.35, 0.12, 3.95, M.gigaGold, 0, 5.42, 0, { r: 0.04 });
+  rbox(g, 3.3, 0.48, 3.0, M.roofRed, 0, 5.95, 0, { r: 0.08, outline: true, outlineScale: 1.02 });
+  rbox(g, 3.45, 0.12, 3.15, M.gigaGold, 0, 5.74, 0, { r: 0.04 });
+  cone(g, 2.15, 1.45, 4, M.roofRedDark, 0, 6.85, 0, { ry: Math.PI / 4, outline: true });
 
   // High Clan Battle Banners
-  makeFlag(g, -2.15, 6.45, 0.9, 0.85, 0.52, M.roofBlue, 0.25);
-  makeFlag(g, 2.15, 6.45, 0.9, 0.85, 0.52, M.roofRed, -0.25);
+  makeFlag(g, -2.15, 6.35, 0.9, 0.85, 0.52, M.roofRed, 0.25);
+  makeFlag(g, 2.15, 6.35, 0.9, 0.85, 0.52, M.gold, -0.25);
 
-  // 7. Tier 4 Apex Giga-Altar & Floating Arcane Core
-  // Golden circular altar
-  cyl(g, 1.3, 1.5, 0.42, 16, M.gigaGold, 0, 6.78, 0, { outline: true, outlineScale: 1.03 });
-  torus(g, 1.1, 0.07, M.energyRune, 0, 7.0, 0, { rx: Math.PI / 2 });
-
-  // 4 Golden Dragon Talons / Focusing Pylons
-  for (const ax of [-0.85, 0.85]) {
-    for (const az of [-0.85, 0.85]) {
-      rbox(g, 0.28, 0.65, 0.28, M.gigaGold, ax, 7.15, az, { r: 0.06, outline: true });
-      cyl(g, 0.11, 0.15, 0.88, 6, M.gigaGold, ax * 0.85, 7.68, az * 0.85, {
-        rx: az * -0.28,
-        rz: ax * 0.28,
-        outline: true,
-      });
-      cone(g, 0.12, 0.48, 6, M.gigaGoldDark, ax * 0.7, 8.1, az * 0.7, {
-        rx: az * -0.52,
-        rz: ax * 0.52,
-      });
-      sphere(g, 0.075, 6, M.energyRune, ax * 0.58, 8.22, az * 0.58, { cast: false });
-    }
-  }
-
-  // Floating Giga Arcane Crystal Core Group
+  // 7. Apex Golden Crown & Floating Solar Emblem
+  cyl(g, 0.85, 1.05, 0.32, 12, M.gigaGold, 0, 7.55, 0, { outline: true });
   const crystalGroup = new THREE.Group();
-  crystalGroup.position.set(0, 8.0, 0);
+  crystalGroup.position.set(0, 8.2, 0);
   g.add(crystalGroup);
-
-  // Faceted Octahedron Gem Core
-  const coreGeo = new THREE.OctahedronGeometry(0.85, 0);
-  const coreMesh = new THREE.Mesh(coreGeo, M.gigaCrystal);
+  const coreMesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.68, 0), M.gigaGold);
   coreMesh.castShadow = false;
   crystalGroup.add(coreMesh);
-  addOutline(coreMesh, 1.04);
-
-  // Inner blazing gold energy sphere
-  const innerSphere = new THREE.Mesh(new THREE.SphereGeometry(0.35, 12, 12), M.gigaGold);
-  innerSphere.castShadow = false;
-  crystalGroup.add(innerSphere);
-
-  // Top & bottom golden crystal spire caps
-  cone(crystalGroup, 0.3, 0.58, 6, M.gigaGold, 0, 0.9, 0, { rx: 0 });
-  cone(crystalGroup, 0.3, 0.58, 6, M.gigaGold, 0, -0.9, 0, { rx: Math.PI });
-
+  addOutline(coreMesh, 1.05);
   thAnimations.crystal = crystalGroup;
 
-  // Concentric Orbital Energy Rings
-  const ring1 = torus(g, 1.35, 0.052, M.gigaGold, 0, 8.0, 0, { rx: Math.PI / 4 });
+  const ring1 = torus(g, 1.15, 0.05, M.gigaGold, 0, 8.2, 0, { rx: Math.PI / 4 });
   thAnimations.ring1 = ring1;
 
-  const ring2 = torus(g, 1.62, 0.04, M.energyRune, 0, 8.0, 0, { rx: -Math.PI / 4 });
-  thAnimations.ring2 = ring2;
-
-  // Dynamic Cyan Light illuminating the Citadel
-  const thLight = new THREE.PointLight(0x00f5ff, 3.0, 15, 1.1);
+  const thLight = new THREE.PointLight(0xffd97d, 2.2, 15, 1.1);
   thLight.position.set(0, 8.0, 0);
   g.add(thLight);
   thAnimations.light = thLight;
-
-  // Intense Arcane Ethereal Glow Halos
-  glowSprite(g, "#00f5ff", 4.5, 0, 8.0, 0, 0.65);
-  glowSprite(g, "#ffd700", 2.4, 0, 8.0, 0, 0.4);
+  glowSprite(g, "#ffd700", 3.2, 0, 8.2, 0, 0.5);
 
   return {
     group: g,
     id: "townhall",
-    label: "Town Hall 18",
-    sub: "Agile Titan Citadel",
-    level: 18,
+    label: "Town Hall 19",
+    sub: "Balaji Agile Citadel",
+    level: 19,
     anchor: new THREE.Vector3(0, 8.8, 0),
     focus: new THREE.Vector3(0, 2.5, 0),
     open: openTownhall,
@@ -4870,39 +5214,47 @@ function buildWorkshop(x, z) {
     outline: true,
     outlineScale: 1.025,
   });
-  rbox(g, 4.5, 1.05, 3.8, M.stone, 0, 0.92, 0, {
+  rbox(g, 4.5, 1.05, 3.8, M.stoneDark, 0, 0.92, 0, {
     r: 0.1,
     outline: true,
     outlineScale: 1.025,
   });
-  rbox(g, 4.25, 1.5, 3.55, M.cream, 0, 2.18, 0, {
+  rbox(g, 4.25, 1.5, 3.55, M.stone, 0, 2.18, 0, {
     r: 0.1,
     outline: true,
     outlineScale: 1.03,
   });
+  // Gold forge trim bands & corner iron buttresses
+  rbox(g, 4.42, 0.14, 3.72, M.gigaGoldDark, 0, 1.52, 0, { r: 0.03 });
+  rbox(g, 4.42, 0.14, 3.72, M.gigaGold, 0, 2.88, 0, { r: 0.03 });
 
   // Timber framing.
   for (const sx of [-1, 1]) {
     for (const sz of [-1, 1]) {
-      rbox(g, 0.19, 2.5, 0.19, M.woodDark, sx * 2.02, 1.55, sz * 1.68, { r: 0.03 });
+      rbox(g, 0.24, 2.55, 0.24, M.obsidian, sx * 2.04, 1.55, sz * 1.68, { r: 0.04 });
+      cone(g, 0.18, 0.35, 4, M.gigaGold, sx * 2.04, 3.06, sz * 1.68, { ry: Math.PI / 4 });
     }
   }
   box(g, 4.35, 0.18, 3.65, M.woodDark, 0, 1.52, 0, { cast: true });
   box(g, 4.35, 0.16, 3.65, M.woodDark, 0, 2.87, 0, { cast: true });
 
-  // Roof.
+  // Armored Blue-and-Gold Siege Workshop Roof + Dormer
   const roofAngle = Math.atan2(1.35, 2.0);
   const roofDepth = Math.hypot(2.0, 1.35);
   for (const side of [-1, 1]) {
-    rbox(g, 5.05, 0.22, roofDepth, M.roofBrown, 0, 3.48, side * 1.02, {
+    rbox(g, 5.1, 0.24, roofDepth, M.roofBlueDark, 0, 3.48, side * 1.02, {
       r: 0.04,
       rx: side * roofAngle,
       outline: true,
       outlineScale: 1.025,
     }).castShadow = true;
   }
-  rbox(g, 5.1, 0.17, 0.34, M.roofBrownDark, 0, 4.12, 0, { r: 0.04, outline: true });
-  rbox(g, 4.95, 0.18, 0.4, M.roofBrownDark, 0, 2.98, 2.18, { r: 0.03 });
+  rbox(g, 5.18, 0.2, 0.38, M.gigaGold, 0, 4.14, 0, { r: 0.04, outline: true });
+  rbox(g, 5.0, 0.2, 0.42, M.gigaGoldDark, 0, 2.98, 2.18, { r: 0.03 });
+  // Glowing forge skylight dormer on front roof
+  rbox(g, 1.15, 0.55, 0.9, M.stoneDark, -0.8, 3.68, 0.88, { r: 0.05, outline: true });
+  rbox(g, 1.28, 0.16, 1.02, M.gigaGold, -0.8, 4.0, 0.88, { r: 0.03 });
+  box(g, 0.65, 0.3, 0.08, M.lamp, -0.8, 3.68, 1.35, { cast: false });
 
   // Open work bay with a warm interior.
   rbox(g, 1.55, 1.6, 0.16, M.woodDark, 0, 1.05, 1.82, {
@@ -5130,71 +5482,80 @@ function buildLaboratory(x, z) {
 function buildBarracks(x, z) {
   const g = buildingGroup(x, z, 0.07);
 
-  rbox(g, 4.9, 0.34, 4.25, M.stoneDark, 0, 0.17, 0, {
+  // Stepped dark-stone & obsidian fortress plinth
+  rbox(g, 5.0, 0.38, 4.35, M.stoneDeep, 0, 0.19, 0, {
     r: 0.1,
     outline: true,
     outlineScale: 1.025,
   });
-  rbox(g, 4.0, 1.5, 3.25, M.wood, 0, 1.1, 0, {
+  rbox(g, 4.15, 1.65, 3.4, M.stoneDark, 0, 1.18, 0, {
     r: 0.1,
     outline: true,
     outlineScale: 1.03,
   });
+  // Gold cornice trim + 4 corner crystal-topped stone buttresses
+  rbox(g, 4.3, 0.16, 3.55, M.gigaGold, 0, 1.98, 0, { r: 0.03 });
   for (const sx of [-1, 1]) {
     for (const sz of [-1, 1]) {
-      rbox(g, 0.16, 1.5, 0.16, M.woodDark, sx * 1.9, 1.1, sz * 1.55, { r: 0.03 });
+      cyl(g, 0.3, 0.34, 2.05, 8, M.stoneDeep, sx * 2.02, 1.2, sz * 1.62, { outline: true });
+      cyl(g, 0.34, 0.34, 0.16, 8, M.gigaGold, sx * 2.02, 2.25, sz * 1.62);
+      const crys = new THREE.Mesh(new THREE.OctahedronGeometry(0.15, 0), M.gigaCrystal);
+      crys.position.set(sx * 2.02, 2.52, sz * 1.62);
+      g.add(crys);
     }
   }
 
-  // Gable roof.
-  const angle = Math.atan2(1.3, 1.95);
-  const slope = Math.hypot(1.95, 1.3);
+  // Crimson-and-Gold Royal Barracks Double-Tiered Roof
+  const angle = Math.atan2(1.35, 2.0);
+  const slope = Math.hypot(2.0, 1.35);
   for (const side of [-1, 1]) {
-    rbox(g, 4.55, 0.24, slope + 0.25, M.roofBrown, 0, 2.5, side * 0.98, {
+    rbox(g, 4.65, 0.24, slope + 0.28, M.roofRed, 0, 2.65, side * 0.98, {
       r: 0.05,
       rx: side * angle,
       outline: true,
       outlineScale: 1.025,
     });
   }
-  rbox(g, 4.65, 0.18, 0.32, M.roofBrownDark, 0, 3.2, 0, { r: 0.05 });
+  rbox(g, 4.75, 0.2, 0.38, M.gigaGold, 0, 3.38, 0, { r: 0.05, outline: true });
+  cone(g, 0.22, 0.55, 6, M.gigaGold, 0, 3.74, 0, { outline: true });
 
-  // Heavy timber gable face at the front.
+  // Ornate stone gable face + crimson war banners
   const shape = new THREE.Shape();
   shape.moveTo(-2.0, 0);
   shape.lineTo(2.0, 0);
-  shape.lineTo(0, 1.28);
+  shape.lineTo(0, 1.32);
   shape.closePath();
   const gable = new THREE.Mesh(
     new THREE.ExtrudeGeometry(shape, { depth: 0.18, bevelEnabled: false }),
-    M.cream
+    M.stone
   );
-  gable.position.set(0, 1.86, 1.86);
+  gable.position.set(0, 2.02, 1.86);
   gable.castShadow = true;
   gable.receiveShadow = true;
   addOutline(gable, 1.025);
   g.add(gable);
-  addFacadeSign(g, "BARRACKS", "LANGUAGES + TOOLS", 2.35, 1.98, 1.95, 0.46);
+  addFacadeSign(g, "BARRACKS", "LANGUAGES + TOOLS", 2.35, 2.08, 1.95, 0.46);
 
-  // Door and windows.
-  rbox(g, 0.94, 1.35, 0.14, M.woodDark, -0.6, 0.85, 1.66, {
-    r: 0.04,
-    outline: true,
-    outlineScale: 1.04,
-  });
-  sphere(g, 0.05, 7, M.gold, -0.3, 0.82, 1.75, { cast: false });
-  for (const wx of [0.65, 1.35]) {
-    box(g, 0.48, 0.58, 0.07, M.window, wx, 1.3, 1.67, { cast: false });
-    rbox(g, 0.6, 0.7, 0.1, M.woodDark, wx, 1.3, 1.61, { r: 0.03 });
+  // Heavy iron-banded archway door, glowing torch sconces & stained windows
+  rbox(g, 1.02, 1.42, 0.16, M.obsidianDark, -0.6, 0.9, 1.72, { r: 0.04, outline: true });
+  rbox(g, 0.84, 1.25, 0.1, M.woodDark, -0.6, 0.88, 1.78, { r: 0.03 });
+  sphere(g, 0.055, 7, M.gigaGold, -0.3, 0.86, 1.84, { cast: false });
+  for (const tx of [-1.2, 0.02]) {
+    cyl(g, 0.04, 0.05, 0.38, 6, M.obsidian, tx, 1.15, 1.78);
+    sphere(g, 0.09, 6, M.lamp, tx, 1.38, 1.78, { cast: false });
+  }
+  for (const wx of [0.68, 1.36]) {
+    box(g, 0.48, 0.62, 0.08, M.window, wx, 1.36, 1.74, { cast: false });
+    rbox(g, 0.62, 0.74, 0.11, M.gigaGoldDark, wx, 1.36, 1.68, { r: 0.03 });
   }
 
   // Crossed golden swords crest above the door
   const swordCrest = new THREE.Group();
-  swordCrest.position.set(-0.6, 1.85, 1.76);
+  swordCrest.position.set(-0.6, 1.94, 1.84);
   g.add(swordCrest);
-  box(swordCrest, 0.07, 0.55, 0.04, M.gigaGold, 0, 0, 0, { rz: Math.PI / 4 });
-  box(swordCrest, 0.07, 0.55, 0.04, M.gigaGold, 0, 0, 0, { rz: -Math.PI / 4 });
-  sphere(swordCrest, 0.09, 8, M.gigaCrystal, 0, 0, 0.04);
+  box(swordCrest, 0.08, 0.62, 0.04, M.gigaGold, 0, 0, 0, { rz: Math.PI / 4 });
+  box(swordCrest, 0.08, 0.62, 0.04, M.gigaGold, 0, 0, 0, { rz: -Math.PI / 4 });
+  sphere(swordCrest, 0.11, 8, M.gigaCrystal, 0, 0, 0.05);
 
   // Training dummy with a target shield, parked on the far side of the
   // front yard so the new path reaches the door without a detour.
@@ -5289,6 +5650,15 @@ function buildClanCastle(x, z) {
     outlineScale: 1.025,
   });
   makeFlag(g, -2.15, 5.35, 0.7, 0.75, 0.48, M.roofRed, 0.8);
+
+  // Second flanking watch-turret on the east corner + royal heraldic banners
+  cyl(g, 0.78, 0.88, 3.2, 10, M.stone, 2.05, 1.6, -0.65, { outline: true });
+  cone(g, 1.05, 1.2, 8, M.roofRed, 2.05, 3.75, -0.65, { outline: true });
+  sphere(g, 0.16, 8, M.gigaGold, 2.05, 4.42, -0.65);
+  for (const bx of [-1.28, 1.28]) {
+    rbox(g, 0.36, 1.1, 0.08, M.roofRed, bx, 1.65, 1.74, { r: 0.02, outline: true });
+    rbox(g, 0.38, 0.14, 0.1, M.gigaGold, bx, 2.15, 1.75);
+  }
 
   // Narrow windows.
   for (const wx of [-0.55, 0.55]) {
@@ -5826,6 +6196,208 @@ function makeBuilder(x, z, rotY = 0) {
 }
 
 function buildCharacters() {
+  // 1. Two Organic Sculpted Flying Dragons (curved neck/tail, ellipsoid torso, scalloped bat wings)
+  const dragonConfigs = [
+    { bodyMat: M.roofRed, bellyMat: M.gold, wingMat: M.roofRedDark, radius: 11.5, y: 10.2, speed: 0.34, phase: 0 },
+    { bodyMat: M.roofBlue, bellyMat: M.gigaCrystal, wingMat: M.navy, radius: 14.0, y: 11.8, speed: -0.27, phase: 3.14 },
+  ];
+
+  // Shared sculpted scalloped bat-wing geometry
+  const wingShape = new THREE.Shape();
+  wingShape.moveTo(0, 0.25);
+  wingShape.quadraticCurveTo(0.85, 0.48, 1.95, 0.12);
+  wingShape.quadraticCurveTo(1.55, -0.32, 1.32, -0.78);
+  wingShape.quadraticCurveTo(0.98, -0.46, 0.72, -0.82);
+  wingShape.quadraticCurveTo(0.42, -0.45, 0.05, -0.58);
+  wingShape.closePath();
+  const wingGeo = new THREE.ExtrudeGeometry(wingShape, { depth: 0.035, bevelEnabled: true, bevelThickness: 0.012, bevelSize: 0.012, bevelSegments: 2 });
+  wingGeo.rotateX(Math.PI / 2);
+
+  const neckCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0.05, 0.48),
+    new THREE.Vector3(0, 0.26, 0.85),
+    new THREE.Vector3(0, 0.52, 1.18),
+  ]);
+  const neckGeo = new THREE.TubeGeometry(neckCurve, 10, 0.18, 10, false);
+
+  const tailCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0.02, -0.55),
+    new THREE.Vector3(0, -0.06, -1.05),
+    new THREE.Vector3(0, 0.1, -1.58),
+    new THREE.Vector3(0, 0.22, -2.0),
+  ]);
+  const tailGeo = new THREE.TubeGeometry(tailCurve, 12, 0.1, 8, false);
+
+  for (const cfg of dragonConfigs) {
+    const dg = new THREE.Group();
+    // Smooth aerodynamic torso + belly
+    const torso = new THREE.Mesh(new THREE.SphereGeometry(0.48, 14, 10), cfg.bodyMat);
+    torso.scale.set(0.92, 0.78, 1.55);
+    torso.castShadow = true;
+    dg.add(torso);
+    const belly = new THREE.Mesh(new THREE.SphereGeometry(0.4, 12, 8), cfg.bellyMat);
+    belly.scale.set(0.75, 0.42, 1.25);
+    belly.position.set(0, -0.18, 0.08);
+    dg.add(belly);
+
+    // Sinuous curved neck & sweeping tail
+    const neck = new THREE.Mesh(neckGeo, cfg.bodyMat);
+    neck.castShadow = true;
+    dg.add(neck);
+    const tail = new THREE.Mesh(tailGeo, cfg.bodyMat);
+    tail.castShadow = true;
+    dg.add(tail);
+    cone(dg, 0.14, 0.34, 4, cfg.bellyMat, 0, 0.24, -2.08, { rx: -Math.PI / 2 }); // tail spade
+
+    // Sculpted dragon head + tapered snout + jaw
+    const skull = new THREE.Mesh(new THREE.SphereGeometry(0.27, 12, 10), cfg.bodyMat);
+    skull.scale.set(0.95, 0.86, 1.25);
+    skull.position.set(0, 0.56, 1.32);
+    skull.castShadow = true;
+    dg.add(skull);
+    const snout = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.19, 0.42, 10), cfg.bodyMat);
+    snout.rotation.x = Math.PI / 2 + 0.08;
+    snout.position.set(0, 0.52, 1.66);
+    dg.add(snout);
+
+    // Dorsal crest, swept horns, and glowing eyes
+    for (let s = 0; s < 4; s++) {
+      cone(dg, 0.065, 0.24, 5, cfg.bellyMat, 0, 0.4, -0.45 + s * 0.3, { rx: -0.2 });
+    }
+    cone(dg, 0.07, 0.42, 7, cfg.bellyMat, -0.16, 0.8, 1.18, { rx: -0.65, rz: 0.25 });
+    cone(dg, 0.07, 0.42, 7, cfg.bellyMat, 0.16, 0.8, 1.18, { rx: -0.65, rz: -0.25 });
+    sphere(dg, 0.055, 6, M.lamp, -0.16, 0.6, 1.48, { cast: false });
+    sphere(dg, 0.055, 6, M.lamp, 0.16, 0.6, 1.48, { cast: false });
+
+    // Organic scalloped bat wings (right + mirrored left)
+    const rightWing = new THREE.Group();
+    rightWing.position.set(0.32, 0.2, 0.15);
+    const rwMesh = new THREE.Mesh(wingGeo, cfg.wingMat);
+    rwMesh.castShadow = true;
+    rightWing.add(rwMesh);
+    cyl(rightWing, 0.032, 0.045, 1.85, 6, cfg.bellyMat, 0.92, 0.04, 0.18, { rz: Math.PI / 2 - 0.08 });
+    dg.add(rightWing);
+
+    const leftWing = new THREE.Group();
+    leftWing.position.set(-0.32, 0.2, 0.15);
+    const lwMesh = new THREE.Mesh(wingGeo, cfg.wingMat);
+    lwMesh.scale.x = -1;
+    lwMesh.castShadow = true;
+    leftWing.add(lwMesh);
+    cyl(leftWing, 0.032, 0.045, 1.85, 6, cfg.bellyMat, -0.92, 0.04, 0.18, { rz: -Math.PI / 2 + 0.08 });
+    dg.add(leftWing);
+
+    scene.add(dg);
+    cocLiving.dragons.push({
+      group: dg,
+      leftWing,
+      rightWing,
+      radius: cfg.radius,
+      baseY: cfg.y,
+      speed: cfg.speed,
+      phase: cfg.phase,
+    });
+  }
+
+  // 2. Three Detailed Builders walking along the village lanes (apron, mustache, oversized mallet)
+  const routes = [
+    [[-3.6, 5.8], [3.6, 5.8], [3.6, 10.6], [-3.6, 10.6]],
+    [[-6.2, -5.8], [-6.2, 3.2], [-10.8, 3.2], [-10.8, -5.8]],
+    [[6.2, -5.6], [10.8, -5.6], [10.8, 3.4], [6.2, 3.4]],
+  ];
+  routes.forEach((pts, idx) => {
+    const vg = new THREE.Group();
+    addContactShadow(vg, 0.38, 0.38, 0.02);
+    cyl(vg, 0.09, 0.1, 0.34, 6, M.pants, -0.1, 0.17, 0);
+    cyl(vg, 0.09, 0.1, 0.34, 6, M.pants, 0.1, 0.17, 0);
+    rbox(vg, 0.4, 0.44, 0.28, idx === 1 ? M.roofRed : M.shirt, 0, 0.52, 0, { r: 0.08, outline: true });
+    rbox(vg, 0.3, 0.34, 0.06, M.woodDark, 0, 0.48, 0.14, { r: 0.02 }); // leather apron
+    sphere(vg, 0.2, 8, M.skin, 0, 0.9, 0, { outline: true });
+    rbox(vg, 0.22, 0.07, 0.08, M.woodDark, 0, 0.85, 0.18, { r: 0.02 }); // bushy mustache
+    cyl(vg, 0.22, 0.24, 0.13, 8, M.hat, 0, 1.04, 0, { outline: true });
+    // Oversized wooden mallet
+    cyl(vg, 0.035, 0.035, 0.5, 5, M.woodDark, 0.27, 0.64, 0.16, { rx: 0.5 });
+    rbox(vg, 0.22, 0.15, 0.15, M.woodLight, 0.27, 0.84, 0.32, { r: 0.03, outline: true });
+    scene.add(vg);
+    cocLiving.villagers.push({
+      group: vg,
+      pts,
+      seg: 0,
+      t: idx * 0.33,
+      speed: 0.42 + idx * 0.06,
+      phase: idx * 2.1,
+    });
+  });
+
+  // 3. Town Hall 19 Wizard patrolling the front courtyard (blue hood, glowing eyes, arcane orbs)
+  const wiz = new THREE.Group();
+  addContactShadow(wiz, 0.4, 0.4, 0.02);
+  cyl(wiz, 0.14, 0.24, 0.62, 8, M.roofBlueDark, 0, 0.31, 0, { outline: true });
+  rbox(wiz, 0.38, 0.36, 0.28, M.roofBlue, 0, 0.62, 0, { r: 0.06, outline: true });
+  sphere(wiz, 0.18, 8, M.obsidianDark, 0, 0.92, 0);
+  cone(wiz, 0.25, 0.36, 8, M.roofBlueDark, 0, 1.06, -0.02, { rx: -0.25, outline: true });
+  sphere(wiz, 0.04, 6, M.gigaCrystal, -0.06, 0.92, 0.16, { cast: false });
+  sphere(wiz, 0.04, 6, M.gigaCrystal, 0.06, 0.92, 0.16, { cast: false });
+  sphere(wiz, 0.09, 7, M.gigaCrystal, -0.26, 0.68, 0.18, { cast: false });
+  sphere(wiz, 0.09, 7, M.lamp, 0.26, 0.68, 0.18, { cast: false });
+  scene.add(wiz);
+  cocLiving.villagers.push({
+    group: wiz,
+    pts: [[-2.4, 4.4], [2.4, 4.4], [2.4, 2.8], [-2.4, 2.8]],
+    seg: 0,
+    t: 0.1,
+    speed: 0.35,
+    phase: 0.7,
+  });
+
+  // 4. Barbarian (spiky gold hair + broad sword) & Archer (emerald hood + bow) at Army Camp (4.5, 12.8)
+  const barb = new THREE.Group();
+  barb.position.set(3.1, 0, 13.4);
+  barb.lookAt(4.5, 0, 12.8);
+  addContactShadow(barb, 0.36, 0.36, 0.02);
+  cyl(barb, 0.09, 0.1, 0.34, 6, M.pants, -0.09, 0.17, 0);
+  cyl(barb, 0.09, 0.1, 0.34, 6, M.pants, 0.09, 0.17, 0);
+  rbox(barb, 0.38, 0.42, 0.26, M.skin, 0, 0.52, 0, { r: 0.08, outline: true });
+  rbox(barb, 0.4, 0.1, 0.28, M.woodDark, 0, 0.36, 0); // leather belt
+  sphere(barb, 0.19, 8, M.skin, 0, 0.89, 0, { outline: true });
+  rbox(barb, 0.24, 0.07, 0.08, M.gold, 0, 0.84, 0.17, { r: 0.02 }); // golden mustache
+  cone(barb, 0.22, 0.26, 6, M.gold, 0, 1.09, 0, { outline: true }); // spiky gold hair
+  // Broad steel sword
+  rbox(barb, 0.08, 0.62, 0.04, M.stone, 0.26, 0.78, 0.08, { rz: -0.35, outline: true });
+  rbox(barb, 0.2, 0.05, 0.06, M.gold, 0.22, 0.52, 0.08, { rz: -0.35 });
+  scene.add(barb);
+  cocLiving.troops.push({ group: barb, baseY: 0, phase: 0.2 });
+
+  const arch = new THREE.Group();
+  arch.position.set(5.8, 0, 12.2);
+  arch.lookAt(4.5, 0, 12.8);
+  addContactShadow(arch, 0.34, 0.34, 0.02);
+  cyl(arch, 0.08, 0.09, 0.34, 6, M.pants, -0.08, 0.17, 0);
+  cyl(arch, 0.08, 0.09, 0.34, 6, M.pants, 0.08, 0.17, 0);
+  rbox(arch, 0.34, 0.42, 0.24, M.leafDark, 0, 0.52, 0, { r: 0.08, outline: true });
+  sphere(arch, 0.17, 8, M.skin, 0, 0.88, 0, { outline: true });
+  cone(arch, 0.21, 0.26, 7, M.leafDark, 0, 1.02, -0.02, { rx: -0.2, outline: true }); // emerald hood
+  sphere(arch, 0.08, 6, M.roofRed, 0, 0.94, 0.14); // magenta/rose hair tuft
+  // Curved wooden bow
+  torus(arch, 0.28, 0.03, M.woodLight, -0.24, 0.62, 0.12, { ry: Math.PI / 2 });
+  // 5. Circling Seagulls above the lighthouse & sailboat bay + Waterfall mist
+  for (let g = 0; g < 3; g++) {
+    const gull = new THREE.Group();
+    const wingL = rbox(gull, 0.42, 0.04, 0.14, M.cream, -0.2, 0, 0, { r: 0.01 });
+    const wingR = rbox(gull, 0.42, 0.04, 0.14, M.cream, 0.2, 0, 0, { r: 0.01 });
+    rbox(gull, 0.12, 0.1, 0.34, M.cream, 0, 0, 0, { r: 0.04 });
+    scene.add(gull);
+    cocLiving.gulls.push({ group: gull, wingL, wingR, radius: 5.5 + g * 1.4, y: 7.2 + g * 0.9, speed: 0.48 + g * 0.08, phase: g * 2.1 });
+  }
+
+  for (let m = 0; m < 10; m++) {
+    const mist = new THREE.Mesh(
+      new THREE.SphereGeometry(0.26 + (m % 3) * 0.1, 6, 5),
+      new THREE.MeshBasicMaterial({ color: 0xeaffff, transparent: true, opacity: 0.45, depthWrite: false })
+    );
+    scene.add(mist);
+    cocLiving.mist.push({ mesh: mist, phase: m * 0.62, ox: (m % 5 - 2) * 0.65 });
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -5872,10 +6444,444 @@ function buildFunProps() {
   });
 }
 
+function buildClashWalls() {
+  // Instanced multi-tier Clash Level 15-17 Walls with stone bases, gold crests & crystal corner bastions
+  const wallCoords = [];
+  const pillarCoords = [];
+  const step = 1.05;
+
+  // Inner ring (±5.25) with path openings at x=0 and z=0
+  const r1 = 5.25;
+  for (let v = -r1; v <= r1 + 0.01; v += step) {
+    if (Math.abs(v) > 1.35) {
+      wallCoords.push([v, -r1, 0], [v, r1, 0], [-r1, v, Math.PI / 2], [r1, v, Math.PI / 2]);
+    }
+  }
+  pillarCoords.push([-r1, -r1], [r1, -r1], [-r1, r1], [r1, r1]);
+
+  // Outer wing compartments protecting Barracks (west) and Clan Castle / Cannon (east)
+  const wings = [
+    [-11.2, -6.5, -4.5, -6.5],
+    [-11.2, 1.5, -5.6, 1.5],
+    [5.6, -6.5, 11.2, -6.5],
+    [5.6, 1.5, 11.2, 1.5],
+  ];
+  for (const [x1, z1, x2, z2] of wings) {
+    for (let x = x1; x <= x2 + 0.01; x += step) {
+      wallCoords.push([x, z1, 0]);
+    }
+    pillarCoords.push([x1, z1], [x2, z1]);
+  }
+
+  const dummy = new THREE.Object3D();
+
+  // 1. Wide dark-stone wall footing
+  const baseGeo = new RoundedBoxGeometry(1.04, 0.24, 0.62, 2, 0.04);
+  const baseInst = new THREE.InstancedMesh(baseGeo, M.stoneDeep, wallCoords.length);
+  baseInst.receiveShadow = true;
+  wallCoords.forEach(([x, z, rot], i) => {
+    dummy.position.set(x, 0.12, z);
+    dummy.rotation.set(0, rot, 0);
+    dummy.updateMatrix();
+    baseInst.setMatrixAt(i, dummy.matrix);
+  });
+  baseInst.instanceMatrix.needsUpdate = true;
+  scene.add(baseInst);
+
+  // 2. Main painted stone wall body
+  const wallGeo = new RoundedBoxGeometry(0.98, 0.92, 0.44, 2, 0.06);
+  const wallInst = new THREE.InstancedMesh(wallGeo, M.stoneDark, wallCoords.length);
+  wallInst.castShadow = true;
+  wallInst.receiveShadow = true;
+  wallCoords.forEach(([x, z, rot], i) => {
+    dummy.position.set(x, 0.62, z);
+    dummy.rotation.set(0, rot, 0);
+    dummy.updateMatrix();
+    wallInst.setMatrixAt(i, dummy.matrix);
+  });
+  wallInst.instanceMatrix.needsUpdate = true;
+  scene.add(wallInst);
+
+  // 3. Gold battlement crest on top of each wall segment
+  const crestGeo = new RoundedBoxGeometry(0.74, 0.22, 0.34, 2, 0.04);
+  const crestInst = new THREE.InstancedMesh(crestGeo, M.gigaGold, wallCoords.length);
+  crestInst.castShadow = true;
+  wallCoords.forEach(([x, z, rot], i) => {
+    dummy.position.set(x, 1.15, z);
+    dummy.rotation.set(0, rot, 0);
+    dummy.updateMatrix();
+    crestInst.setMatrixAt(i, dummy.matrix);
+  });
+  crestInst.instanceMatrix.needsUpdate = true;
+  scene.add(crestInst);
+
+  // 4. Corner bastion pillars + gold collar + glowing arcane crystal cap
+  const pilGeo = new RoundedBoxGeometry(0.68, 1.38, 0.68, 2, 0.08);
+  const pilInst = new THREE.InstancedMesh(pilGeo, M.stoneDeep, pillarCoords.length);
+  pilInst.castShadow = true;
+  pilInst.receiveShadow = true;
+  const capGeo = new RoundedBoxGeometry(0.76, 0.22, 0.76, 2, 0.05);
+  const capInst = new THREE.InstancedMesh(capGeo, M.gigaGold, pillarCoords.length);
+  const gemGeo = new THREE.OctahedronGeometry(0.22, 0);
+  const gemInst = new THREE.InstancedMesh(gemGeo, M.gigaCrystal, pillarCoords.length);
+
+  pillarCoords.forEach(([x, z], i) => {
+    dummy.rotation.set(0, 0, 0);
+    dummy.position.set(x, 0.69, z);
+    dummy.updateMatrix();
+    pilInst.setMatrixAt(i, dummy.matrix);
+
+    dummy.position.set(x, 1.42, z);
+    dummy.updateMatrix();
+    capInst.setMatrixAt(i, dummy.matrix);
+
+    dummy.position.set(x, 1.72, z);
+    dummy.rotation.set(0, Math.PI / 4, 0);
+    dummy.updateMatrix();
+    gemInst.setMatrixAt(i, dummy.matrix);
+  });
+  pilInst.instanceMatrix.needsUpdate = true;
+  capInst.instanceMatrix.needsUpdate = true;
+  gemInst.instanceMatrix.needsUpdate = true;
+  scene.add(pilInst, capInst, gemInst);
+}
+
+const cocLiving = { flames: [], embers: [], elixirVats: [], mineWheels: [], dragons: [], villagers: [], troops: [], badges: [], gulls: [], mist: [] };
+
+let _sfxCtx = null;
+function playCollectSfx(kind) {
+  if (!soundOn) return;
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    if (!_sfxCtx) _sfxCtx = new Ctx();
+    const now = _sfxCtx.currentTime;
+    const notes = kind === "victory" ? [523.25, 659.25, 783.99, 1046.5] : kind === "gold" ? [880, 1174.66] : [540, 720];
+    notes.forEach((freq, idx) => {
+      const osc = _sfxCtx.createOscillator();
+      const gain = _sfxCtx.createGain();
+      osc.type = kind === "gold" || kind === "victory" ? "triangle" : "sine";
+      osc.frequency.setValueAtTime(freq, now + idx * 0.075);
+      gain.gain.setValueAtTime(0.001, now + idx * 0.075);
+      gain.gain.exponentialRampToValueAtTime(0.14, now + idx * 0.075 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.075 + 0.22);
+      osc.connect(gain).connect(_sfxCtx.destination);
+      osc.start(now + idx * 0.075);
+      osc.stop(now + idx * 0.075 + 0.24);
+    });
+  } catch { /* ignore */ }
+}
+
+const resTotals = { gold: 8.5, elixir: 7.2, dark: 180 };
+function addResourceTotal(type) {
+  if (type === "gold") {
+    resTotals.gold = +(resTotals.gold + 0.05).toFixed(2);
+    const el = document.querySelector(".res-gold b");
+    if (el) el.textContent = `${resTotals.gold}M`;
+    toast("🪙 +50K Gold collected!");
+  } else if (type === "elixir") {
+    resTotals.elixir = +(resTotals.elixir + 0.05).toFixed(2);
+    const el = document.querySelector(".res-elixir b");
+    if (el) el.textContent = `${resTotals.elixir}M`;
+    toast("💧 +50K Elixir collected!");
+  } else {
+    resTotals.dark += 2;
+    const el = document.querySelector(".res-dark b");
+    if (el) el.textContent = `${resTotals.dark}K`;
+    toast("🛢️ +2K Dark Elixir collected!");
+  }
+}
+
+function makeResourceBadge(id, label, sub, x, z, y, mat, type) {
+  const bg = new THREE.Group();
+  bg.position.set(x, y, z);
+  const orb = cyl(bg, 0.38, 0.38, 0.14, 12, mat, 0, 0, 0, { rx: Math.PI / 2, outline: true });
+  glowSprite(bg, type === "gold" ? "#fde047" : type === "elixir" ? "#f0abfc" : "#a855f7", 1.5, 0, 0, 0, 0.38);
+  scene.add(bg);
+  const entry = { group: bg, baseY: y, phase: Math.random() * 6.28, cooldown: 0 };
+  cocLiving.badges.push(entry);
+  registerBuilding({
+    group: bg,
+    id,
+    label,
+    sub,
+    level: 1,
+    kind: "fun",
+    anchor: new THREE.Vector3(x, y + 0.8, z),
+    focus: new THREE.Vector3(x, 0.8, z),
+    open: () => {
+      if (!bg.visible) return;
+      bg.visible = false;
+      entry.cooldown = 12;
+      playCollectSfx(type);
+      addResourceTotal(type);
+    },
+  });
+  return orb;
+}
+
+function buildClashCollectorsAndCamps() {
+  const elixirMat = new THREE.MeshStandardMaterial({
+    color: 0xd946ef,
+    emissive: 0xa21caf,
+    emissiveIntensity: 0.55,
+    roughness: 0.2,
+    metalness: 0.12,
+  });
+  const goldPileMat = new THREE.MeshStandardMaterial({
+    color: 0xfacc15,
+    emissive: 0xca8a04,
+    emissiveIntensity: 0.3,
+    roughness: 0.28,
+    metalness: 0.6,
+  });
+
+  // 1. Elixir Collector (-12.2, 2.2) — open west clearing
+  const ec = new THREE.Group();
+  ec.position.set(-12.2, 0, 2.2);
+  addContactShadow(ec, 1.65, 1.65);
+  rbox(ec, 2.2, 0.24, 2.2, M.stoneDark, 0, 0.12, 0, { r: 0.05, outline: true });
+  const ecVat = cyl(ec, 0.66, 0.72, 1.52, 14, elixirMat, 0, 0.96, 0, { outline: true });
+  cocLiving.elixirVats.push({ mesh: ecVat, baseY: 0.96, phase: 0.3 });
+  glowSprite(ec, "#e879f9", 2.4, 0, 1.1, 0, 0.28);
+  cyl(ec, 0.78, 0.78, 0.18, 14, M.gold, 0, 1.68, 0, { outline: true });
+  cyl(ec, 0.78, 0.78, 0.18, 14, M.gold, 0, 0.32, 0, { outline: true });
+  cyl(ec, 0.24, 0.28, 0.45, 10, M.stoneDeep, 0, 1.92, 0, { outline: true });
+  rbox(ec, 0.28, 0.9, 0.28, M.goldDark, 0.78, 0.7, 0, { r: 0.04, outline: true });
+  scene.add(ec);
+
+  // 2. Gold Mine (7.8, -8.2) — open north-east clearing
+  const gm = new THREE.Group();
+  gm.position.set(7.8, 0, -8.2);
+  addContactShadow(gm, 1.85, 1.85);
+  rbox(gm, 2.6, 0.22, 2.6, M.stoneDark, 0, 0.11, 0, { r: 0.05, outline: true });
+  rbox(gm, 1.75, 1.35, 1.45, M.woodDark, 0, 0.84, -0.25, { r: 0.06, outline: true });
+  rbox(gm, 1.95, 0.2, 1.65, M.roofRedDark, 0, 1.58, -0.25, { r: 0.04, outline: true });
+  // Mine shaft opening + track + gold ore pile + spinning wheel
+  rbox(gm, 0.95, 0.95, 0.2, M.obsidianDark, 0, 0.65, 0.45, { r: 0.04 });
+  rbox(gm, 0.14, 0.08, 1.1, M.stone, -0.28, 0.24, 0.68);
+  rbox(gm, 0.14, 0.08, 1.1, M.stone, 0.28, 0.24, 0.68);
+  rbox(gm, 0.92, 0.56, 0.82, goldPileMat, 0.1, 0.48, 0.72, { r: 0.12, outline: true });
+  sphere(gm, 0.22, 8, M.lamp, -0.68, 1.15, 0.48);
+  const wheel = new THREE.Group();
+  wheel.position.set(1.02, 0.92, -0.15);
+  cyl(wheel, 0.52, 0.52, 0.16, 12, M.woodLight, 0, 0, 0, { rotZ: Math.PI / 2, outline: true });
+  rbox(wheel, 0.22, 1.15, 0.12, M.goldDark, 0, 0, 0);
+  rbox(wheel, 0.22, 0.12, 1.15, M.goldDark, 0, 0, 0);
+  gm.add(wheel);
+  cocLiving.mineWheels.push(wheel);
+  scene.add(gm);
+
+  // 3. Elixir Storage (-7.8, -8.5) — open north-west clearing
+  const es = new THREE.Group();
+  es.position.set(-7.8, 0, -8.5);
+  addContactShadow(es, 1.65, 1.65);
+  rbox(es, 2.2, 0.22, 2.2, M.stoneDark, 0, 0.11, 0, { r: 0.05, outline: true });
+  const esVat = sphere(es, 0.86, 14, elixirMat, 0, 0.98, 0, { outline: true });
+  cocLiving.elixirVats.push({ mesh: esVat, baseY: 0.98, phase: 2.1 });
+  glowSprite(es, "#e879f9", 2.6, 0, 1.05, 0, 0.3);
+  cyl(es, 0.92, 0.92, 0.18, 14, M.gold, 0, 0.34, 0, { outline: true });
+  cyl(es, 0.94, 0.94, 0.12, 14, M.goldDark, 0, 1.0, 0, { outline: true });
+  rbox(es, 0.18, 1.35, 0.18, M.gold, -0.82, 0.88, 0, { r: 0.03 });
+  rbox(es, 0.18, 1.35, 0.18, M.gold, 0.82, 0.88, 0, { r: 0.03 });
+  scene.add(es);
+
+  // 4. Gold Storage (12.2, -1.2) — open east clearing
+  const gs = new THREE.Group();
+  gs.position.set(12.2, 0, -1.2);
+  addContactShadow(gs, 1.7, 1.7);
+  rbox(gs, 2.25, 0.22, 2.25, M.stoneDark, 0, 0.11, 0, { r: 0.05, outline: true });
+  rbox(gs, 1.6, 0.92, 1.6, M.wood, 0, 0.66, 0, { r: 0.08, outline: true });
+  rbox(gs, 1.72, 0.16, 1.72, M.goldDark, 0, 1.02, 0, { r: 0.04, outline: true });
+  sphere(gs, 0.68, 12, goldPileMat, 0, 1.12, 0, { outline: true });
+  sphere(gs, 0.36, 10, goldPileMat, -0.35, 1.16, 0.28, { outline: true });
+  scene.add(gs);
+
+  // 5. Dark Elixir Storage (0.0, -9.2) — north clearing behind Town Hall
+  const deMat = new THREE.MeshStandardMaterial({
+    color: 0x3b0764,
+    emissive: 0x6b21a8,
+    emissiveIntensity: 0.75,
+    roughness: 0.2,
+    metalness: 0.25,
+  });
+  const de = new THREE.Group();
+  de.position.set(0.0, 0, -9.2);
+  addContactShadow(de, 1.75, 1.75);
+  rbox(de, 2.35, 0.24, 2.35, M.obsidianDark, 0, 0.12, 0, { r: 0.06, outline: true });
+  rbox(de, 1.78, 1.48, 1.78, M.obsidian, 0, 0.94, 0, { r: 0.08, outline: true });
+  const deVat = cyl(de, 0.62, 0.62, 1.18, 12, deMat, 0, 0.98, 0, { outline: true });
+  cocLiving.elixirVats.push({ mesh: deVat, baseY: 0.98, phase: 3.7 });
+  glowSprite(de, "#a855f7", 2.6, 0, 1.15, 0, 0.28);
+  rbox(de, 1.92, 0.18, 1.92, M.gigaGoldDark, 0, 1.72, 0, { r: 0.04, outline: true });
+  sphere(de, 0.26, 8, M.gigaGold, 0, 1.95, 0, { outline: true });
+  scene.add(de);
+
+  // 6. Army Camp (4.5, 12.8) — clean front-right meadow away from paths & boulders
+  const camp = new THREE.Group();
+  camp.position.set(4.5, 0, 12.8);
+  addContactShadow(camp, 2.45, 2.45);
+  cyl(camp, 2.25, 2.4, 0.12, 18, M.dirtDark, 0, 0.06, 0);
+  cyl(camp, 0.56, 0.66, 0.22, 10, M.stone, 0, 0.18, 0);
+  rbox(camp, 0.9, 0.16, 0.16, M.woodDark, 0, 0.28, 0, { rotY: 0.6 });
+  rbox(camp, 0.9, 0.16, 0.16, M.woodDark, 0, 0.28, 0, { rotY: -0.7 });
+
+  const outerFireMat = new THREE.MeshBasicMaterial({ color: 0xff6a00 });
+  const innerFireMat = new THREE.MeshBasicMaterial({ color: 0xffd54f });
+  const outerFlame = new THREE.Mesh(new THREE.ConeGeometry(0.36, 0.84, 7), outerFireMat);
+  outerFlame.position.set(0, 0.64, 0);
+  camp.add(outerFlame);
+  const innerFlame = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.54, 6), innerFireMat);
+  innerFlame.position.set(0, 0.54, 0);
+  camp.add(innerFlame);
+  cocLiving.flames.push({ outer: outerFlame, inner: innerFlame });
+
+  for (let i = 0; i < 6; i++) {
+    const ember = new THREE.Mesh(
+      new THREE.SphereGeometry(0.055, 5, 5),
+      new THREE.MeshBasicMaterial({ color: i % 2 === 0 ? 0xffab00 : 0xffe082, transparent: true, opacity: 0.85 })
+    );
+    camp.add(ember);
+    cocLiving.embers.push({ mesh: ember, phase: i * 1.05, speed: 0.75 + (i % 3) * 0.25 });
+  }
+
+  // 4 wooden camp benches around the firepit
+  for (let b = 0; b < 4; b++) {
+    const ang = b * (Math.PI / 2) + 0.4;
+    const bx = Math.cos(ang) * 1.45;
+    const bz = Math.sin(ang) * 1.45;
+    rbox(camp, 0.85, 0.16, 0.34, M.wood, bx, 0.24, bz, { rotY: -ang + Math.PI / 2, r: 0.04, outline: true });
+  }
+  // Stepping-stone pavers connecting Gold Mine & Elixir Collector to main lanes
+  for (const [sx, sz] of [[-11.2, 2.2], [-10.2, 1.8], [6.6, -7.8], [5.8, -7.2]]) {
+    cyl(scene, 0.42, 0.46, 0.06, 6, M.stone, sx, 0.03, sz, { cast: false });
+  }
+
+  // 7. Builder's Hut (-11.4, -9.2) — north-west clearing
+  const hut = new THREE.Group();
+  hut.position.set(-11.4, 0, -9.2);
+  addContactShadow(hut, 1.45, 1.45);
+  rbox(hut, 1.9, 0.22, 1.9, M.stoneDark, 0, 0.11, 0, { r: 0.05, outline: true });
+  rbox(hut, 1.38, 1.0, 1.38, M.wood, 0, 0.72, 0, { r: 0.06, outline: true });
+  rbox(hut, 0.56, 0.76, 0.1, M.woodDark, 0, 0.6, 0.7, { r: 0.03 });
+  cone(hut, 1.25, 0.95, 4, M.roofRed, 0, 1.66, 0, { ry: Math.PI / 4, outline: true });
+  scene.add(hut);
+
+  // Tap-to-collect resource badges above Gold Mine, Elixir Collector, and Dark Elixir Storage
+  makeResourceBadge("res-gold-mine", "Gold Mine", "Tap to collect +50K", 7.8, -8.2, 2.55, goldPileMat, "gold");
+  makeResourceBadge("res-elixir-col", "Elixir Collector", "Tap to collect +50K", -12.2, 2.2, 2.65, elixirMat, "elixir");
+  makeResourceBadge("res-dark-stor", "Dark Elixir", "Tap to collect +2K", 0.0, -9.2, 2.75, deMat, "dark");
+}
+
+function buildClashIconicDefenses() {
+  // 1. Wizard Tower (-3.6, -8.8) — stepped stone & gold tower with arcane crystal + Wizard on top
+  const wt = new THREE.Group();
+  wt.position.set(-3.6, 0, -8.8);
+  addContactShadow(wt, 1.55, 1.55);
+  cyl(wt, 1.15, 1.28, 0.45, 8, M.stoneDeep, 0, 0.22, 0, { outline: true });
+  cyl(wt, 0.92, 1.06, 1.9, 8, M.stoneDark, 0, 1.38, 0, { outline: true });
+  cyl(wt, 1.08, 0.98, 0.28, 8, M.gigaGold, 0, 2.42, 0, { outline: true });
+  // Wizard standing on top platform
+  cyl(wt, 0.14, 0.22, 0.56, 8, M.roofBlueDark, 0, 2.84, 0, { outline: true });
+  sphere(wt, 0.16, 8, M.obsidianDark, 0, 3.22, 0);
+  cone(wt, 0.22, 0.32, 8, M.roofBlueDark, 0, 3.36, 0, { outline: true });
+  sphere(wt, 0.11, 8, M.gigaCrystal, 0.24, 2.95, 0.16, { cast: false });
+  glowSprite(wt, "#38bdf8", 1.8, 0.24, 2.95, 0.16, 0.35);
+  scene.add(wt);
+  registerBuilding({
+    group: wt, id: "coc-wizard-tower", label: "Wizard Tower", sub: "Lv. 16 Arcane Defense", level: 16, kind: "fun",
+    anchor: new THREE.Vector3(-3.6, 3.9, -8.8), focus: new THREE.Vector3(-3.6, 1.6, -8.8),
+    funFact: "Wizard Tower: Splash damage defense guarding the north-west wall!",
+  });
+
+  // 2. Archer Tower (3.8, -8.8) — tall timber-and-stone scaffold with Archer perched on top
+  const at = new THREE.Group();
+  at.position.set(3.8, 0, -8.8);
+  addContactShadow(at, 1.5, 1.5);
+  rbox(at, 2.1, 0.24, 2.1, M.stoneDark, 0, 0.12, 0, { r: 0.05, outline: true });
+  for (const sx of [-0.62, 0.62]) {
+    for (const sz of [-0.62, 0.62]) {
+      cyl(at, 0.11, 0.14, 2.3, 6, M.woodDark, sx, 1.35, sz, { outline: true });
+    }
+  }
+  rbox(at, 1.68, 0.24, 1.68, M.wood, 0, 2.52, 0, { r: 0.05, outline: true });
+  rbox(at, 1.76, 0.14, 1.76, M.gigaGoldDark, 0, 2.68, 0, { r: 0.03 });
+  // Archer on top
+  cyl(at, 0.12, 0.16, 0.48, 8, M.leafDark, 0, 2.98, 0, { outline: true });
+  sphere(at, 0.15, 8, M.skin, 0, 3.32, 0, { outline: true });
+  cone(at, 0.19, 0.24, 7, M.leafDark, 0, 3.44, 0, { outline: true });
+  scene.add(at);
+  registerBuilding({
+    group: at, id: "coc-archer-tower", label: "Archer Tower", sub: "Lv. 21 Long-Range", level: 21, kind: "fun",
+    anchor: new THREE.Vector3(3.8, 3.8, -8.8), focus: new THREE.Vector3(3.8, 1.6, -8.8),
+    funFact: "Archer Tower: Scanning the skies for incoming balloons & dragons!",
+  });
+
+  // 3. Mortar (-6.8, 14.2) — heavy dark-stone ring & upward-angled obsidian-gold barrel
+  const mt = new THREE.Group();
+  mt.position.set(-6.8, 0, 14.2);
+  addContactShadow(mt, 1.55, 1.55);
+  cyl(mt, 1.15, 1.28, 0.36, 12, M.stoneDeep, 0, 0.18, 0, { outline: true });
+  cyl(mt, 0.96, 1.04, 0.22, 12, M.gigaGoldDark, 0, 0.42, 0, { outline: true });
+  cyl(mt, 0.46, 0.56, 1.22, 12, M.obsidian, 0, 0.96, 0.12, { rx: 0.45, outline: true });
+  torus(mt, 0.48, 0.08, M.gigaGold, 0, 1.44, 0.36, { rx: Math.PI / 2 + 0.45 });
+  scene.add(mt);
+  registerBuilding({
+    group: mt, id: "coc-mortar", label: "Mortar", sub: "Lv. 16 Heavy Artillery", level: 16, kind: "fun",
+    anchor: new THREE.Vector3(-6.8, 2.2, 14.2), focus: new THREE.Vector3(-6.8, 0.8, 14.2),
+    funFact: "Mortar: Launches heavy explosive shells across the front meadow!",
+  });
+
+  // 4. Spell Factory (-2.2, 13.6) — bubbling magenta elixir cauldron & potion vials
+  const sf = new THREE.Group();
+  sf.position.set(-2.2, 0, 13.6);
+  addContactShadow(sf, 1.55, 1.55);
+  rbox(sf, 2.2, 0.22, 2.2, M.stoneDark, 0, 0.11, 0, { r: 0.05, outline: true });
+  cyl(sf, 0.88, 0.78, 0.82, 12, M.obsidianDark, 0, 0.62, 0, { outline: true });
+  const cauldron = new THREE.MeshStandardMaterial({ color: 0xe879f9, emissive: 0xc026d3, emissiveIntensity: 0.85, roughness: 0.2 });
+  const brew = cyl(sf, 0.76, 0.76, 0.16, 12, cauldron, 0, 0.98, 0);
+  cocLiving.elixirVats.push({ mesh: brew, baseY: 0.98, phase: 4.9 });
+  glowSprite(sf, "#e879f9", 2.2, 0, 1.15, 0, 0.35);
+  cyl(sf, 0.14, 0.16, 0.42, 8, M.gigaCrystal, -0.82, 0.45, 0.75, { outline: true });
+  cyl(sf, 0.14, 0.16, 0.36, 8, M.gold, 0.82, 0.42, 0.75, { outline: true });
+  scene.add(sf);
+  registerBuilding({
+    group: sf, id: "coc-spell-factory", label: "Spell Factory", sub: "Brewing Rage & Freeze", level: 7, kind: "fun",
+    anchor: new THREE.Vector3(-2.2, 2.2, 13.6), focus: new THREE.Vector3(-2.2, 0.8, 13.6),
+    funFact: "Spell Factory: Brewing Rage & Sprint Velocity spells for Agile teams!",
+  });
+
+  // 5. Barbarian King Hero Altar (-4.6, 2.2) — golden-trimmed stone pedestal + crowned King
+  const bk = new THREE.Group();
+  bk.position.set(-4.6, 0, 2.2);
+  addContactShadow(bk, 1.2, 1.2);
+  rbox(bk, 1.7, 0.26, 1.7, M.stoneDark, 0, 0.13, 0, { r: 0.05, outline: true });
+  rbox(bk, 1.35, 0.16, 1.35, M.gigaGold, 0, 0.34, 0, { r: 0.04, outline: true });
+  // Barbarian King figure
+  cyl(bk, 0.12, 0.13, 0.42, 6, M.pants, -0.13, 0.62, 0);
+  cyl(bk, 0.12, 0.13, 0.42, 6, M.pants, 0.13, 0.62, 0);
+  rbox(bk, 0.54, 0.54, 0.34, M.skin, 0, 1.06, 0, { r: 0.09, outline: true });
+  rbox(bk, 0.58, 0.12, 0.36, M.gigaGoldDark, 0, 0.84, 0);
+  sphere(bk, 0.23, 8, M.skin, 0, 1.5, 0, { outline: true });
+  cyl(bk, 0.22, 0.24, 0.14, 6, M.gigaGold, 0, 1.72, 0, { outline: true }); // King's crown
+  rbox(bk, 0.12, 0.82, 0.06, M.stone, 0.38, 1.25, 0.12, { rz: -0.25, outline: true }); // giant sword
+  scene.add(bk);
+  registerBuilding({
+    group: bk, id: "coc-barb-king", label: "Barbarian King Altar", sub: "Hero · Iron Fist", level: 95, kind: "fun",
+    anchor: new THREE.Vector3(-4.6, 2.3, 2.2), focus: new THREE.Vector3(-4.6, 1.0, 2.2),
+    funFact: "Barbarian King: Protecting the Agile Citadel's western courtyard!",
+  });
+}
+
 function buildVillage() {
   buildSky();
   buildLights();
+  buildClouds();
+  buildMotes();
   buildTerrain();
+  buildClashWalls();
+  buildClashCollectorsAndCamps();
+  buildClashIconicDefenses();
   buildWilds();
   buildPaths();
   buildPlaza();
@@ -5891,6 +6897,13 @@ function buildVillage() {
   const clan = registerBuilding(buildClanCastle(LAYOUT.clan.x, LAYOUT.clan.z));
   const cannon = registerBuilding(buildCannon(LAYOUT.cannon.x, LAYOUT.cannon.z));
   const gembox = registerBuilding(buildGemBox(LAYOUT.gembox.x, LAYOUT.gembox.z));
+
+  addContactShadow(townhall.group, 5.4, 5.4);
+  addContactShadow(workshop.group, 3.3, 3.3);
+  addContactShadow(barracks.group, 3.1, 3.1);
+  addContactShadow(clan.group, 3.2, 3.2);
+  addContactShadow(cannon.group, 2.2, 2.2);
+  addContactShadow(gembox.group, 1.5, 1.5);
 
   buildCharacters();
 
@@ -5940,7 +6953,7 @@ function focusOn(point, dist = 42, immediate = false) {
 
 function panCamera(dx, dy) {
   const view = viewSize();
-  const scale = (2 * distance * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / view.h;
+  const scale = (2 * desiredDistance * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / view.h;
   const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
   right.y = 0;
   right.normalize();
@@ -5948,16 +6961,14 @@ function panCamera(dx, dy) {
   camera.getWorldDirection(forward);
   forward.y = 0;
   forward.normalize();
-  target.addScaledVector(right, -dx * scale);
-  target.addScaledVector(forward, dy * scale);
-  target.x = clamp(target.x, -PAN_BOUND, PAN_BOUND);
-  target.z = clamp(target.z, -PAN_BOUND, PAN_BOUND);
-  updateCamera();
+  desiredTarget.addScaledVector(right, -dx * scale);
+  desiredTarget.addScaledVector(forward, dy * scale);
+  desiredTarget.x = clamp(desiredTarget.x, -PAN_BOUND, PAN_BOUND);
+  desiredTarget.z = clamp(desiredTarget.z, -PAN_BOUND, PAN_BOUND);
 }
 
 function zoomCamera(factor) {
-  distance = clamp(distance * factor, MIN_DISTANCE, MAX_DISTANCE);
-  updateCamera();
+  desiredDistance = clamp(desiredDistance * factor, MIN_DISTANCE, MAX_DISTANCE);
 }
 
 function setCanvasCursor(mode) {
@@ -6150,7 +7161,25 @@ function updateHover(clientX, clientY) {
   positionTooltip();
 }
 
+const scoutedIds = new Set();
+const SCOUT_TARGETS = ["townhall", "clan", "barracks", "workshop", "cannon"];
+function markScouted(id) {
+  if (!SCOUT_TARGETS.includes(id) || scoutedIds.has(id)) return;
+  scoutedIds.add(id);
+  const count = scoutedIds.size;
+  const stars = count >= 5 ? 3 : count >= 3 ? 2 : count >= 1 ? 1 : 0;
+  const starsEl = document.getElementById("scout-stars");
+  const countEl = document.getElementById("scout-count");
+  if (starsEl) starsEl.textContent = "⭐".repeat(stars) + "☆".repeat(3 - stars);
+  if (countEl) countEl.textContent = `SCOUT ${count}/5`;
+  if (count === 5) {
+    playCollectSfx("victory");
+    document.getElementById("victory-banner")?.classList.add("show");
+  }
+}
+
 function selectBuilding(b, options = {}) {
+  markScouted(b.id);
   if (!options.silent) {
     playSelectSfx();
     if (b.id === "townhall") {
@@ -6449,30 +7478,37 @@ function openInfo({ title, sub, tech }) {
       card.title = item.name;
       const box = document.createElement("span");
       box.className = "tech-logo-box";
-      const img = document.createElement("img");
-      img.src = `assets/tech/${item.logo}.svg`;
-      img.alt = "";
-      img.decoding = "async";
-      img.loading = "eager";
-      img.width = 20;
-      img.height = 20;
-      img.addEventListener("error", () => {
-        // One retry covers a dropped request on a busy local server. Only a
-        // second failure falls back to initials.
-        if (!img.dataset.retried) {
-          img.dataset.retried = "1";
-          setTimeout(() => {
-            img.src = `assets/tech/${item.logo}.svg?retry=1`;
-          }, 350);
-          return;
-        }
-        box.textContent = "";
+      if (!item.logo) {
         const fallback = document.createElement("span");
         fallback.className = "tech-fallback";
         fallback.textContent = item.name.slice(0, 2).toUpperCase();
         box.appendChild(fallback);
-      });
-      box.appendChild(img);
+      } else {
+        const img = document.createElement("img");
+        img.src = `assets/tech/${item.logo}.svg`;
+        img.alt = "";
+        img.decoding = "async";
+        img.loading = "eager";
+        img.width = 20;
+        img.height = 20;
+        img.addEventListener("error", () => {
+          // One retry covers a dropped request on a busy local server. Only a
+          // second failure falls back to initials.
+          if (!img.dataset.retried) {
+            img.dataset.retried = "1";
+            setTimeout(() => {
+              img.src = `assets/tech/${item.logo}.svg?retry=1`;
+            }, 350);
+            return;
+          }
+          box.textContent = "";
+          const fallback = document.createElement("span");
+          fallback.className = "tech-fallback";
+          fallback.textContent = item.name.slice(0, 2).toUpperCase();
+          box.appendChild(fallback);
+        });
+        box.appendChild(img);
+      }
       const name = document.createElement("b");
       name.textContent = item.name;
       card.append(box, name);
@@ -6485,10 +7521,10 @@ function openInfo({ title, sub, tech }) {
 }
 
 function openBarracks() {
-  const tools = CONTENT.techStack.flatMap((group) => group.items);
+  const tools = (CONTENT.techStack || CONTENT.skills || []).flatMap((group) => group.items || []);
   openInfo({
     title: "BARRACKS",
-    sub: "THE LANGUAGES, FRAMEWORKS & TOOLS I USE OR AM FAMILIAR WITH",
+    sub: "AGILE LEADERSHIP, ENGINEERING & TOOLS",
     tech: tools,
   });
 }
@@ -7125,6 +8161,36 @@ soundToggle?.addEventListener("click", () => {
   }
 });
 
+// Golden Sunset toggle & Victory banner dismiss
+let sunsetMode = false;
+const sunsetToggle = document.getElementById("settings-sunset");
+function setSunsetMode(on) {
+  sunsetMode = on;
+  if (sunsetToggle) sunsetToggle.setAttribute("aria-checked", String(on));
+  const st = document.getElementById("settings-sunset-state");
+  if (st) st.textContent = on ? "SUNSET" : "DAY";
+  scene.background = new THREE.Color(on ? 0xf2b57d : 0xc6ecfb);
+  scene.fog.color.setHex(on ? 0xf0ad75 : 0xc8ecf8);
+  if (sunLight) {
+    sunLight.color.setHex(on ? 0xff9a4d : 0xffe8b8);
+    sunLight.intensity = on ? 1.18 : 1.52;
+  }
+  if (hemiLight) {
+    hemiLight.color.setHex(on ? 0xf4a261 : 0x9bdcff);
+    hemiLight.groundColor.setHex(on ? 0x3b4d25 : 0x4b7732);
+    hemiLight.intensity = on ? 0.56 : 0.7;
+  }
+  M.window.emissiveIntensity = on ? 2.2 : 0.75;
+  M.lamp.emissiveIntensity = on ? 2.6 : 1.2;
+}
+sunsetToggle?.addEventListener("click", () => {
+  playPopSfx();
+  setSunsetMode(!sunsetMode);
+});
+document.getElementById("victory-close")?.addEventListener("click", () => {
+  document.getElementById("victory-banner")?.classList.remove("show");
+});
+
 // Quick HUD sound toggle
 document.getElementById("sound-quick-btn")?.addEventListener("click", () => {
   setSound(!soundOn);
@@ -7340,7 +8406,7 @@ let tourVoiceCache = [];
 const TOUR_STEPS = [
   {
     id: "townhall",
-    place: "TOWN HALL 18",
+    place: "TOWN HALL 19",
     sub: "AGILE TITAN CITADEL",
     dist: 45,
     shiftX: -3.2,
@@ -7730,6 +8796,8 @@ function animate(now) {
     introT = Math.min(1, introT + dt * 0.62);
     const e = easeOut(introT);
     distance = lerp(introFrom, HOME_DISTANCE, e);
+    desiredDistance = distance;
+    desiredTarget.copy(target);
     updateCamera();
   }
 
@@ -7739,8 +8807,18 @@ function animate(now) {
     const e = smooth(cameraGoal.t);
     target.lerpVectors(cameraGoal.startTarget, cameraGoal.target, e);
     distance = lerp(cameraGoal.startDistance, cameraGoal.distance, e);
+    desiredTarget.copy(target);
+    desiredDistance = distance;
     updateCamera();
     if (cameraGoal.t >= 1) cameraGoal = null;
+  } else if (!cameraIntroStarted || introT >= 1) {
+    // Technique 11: Smooth exponential camera pan/zoom damping (no motion blur)
+    const damp = 1 - Math.exp(-12 * dt);
+    if (target.distanceToSquared(desiredTarget) > 1e-6 || Math.abs(distance - desiredDistance) > 1e-4) {
+      target.lerp(desiredTarget, damp);
+      distance = lerp(distance, desiredDistance, damp);
+      updateCamera();
+    }
   }
 
   // TH18 Giga Arcane Core, Orbital Rings & Workshop Gears
@@ -7802,6 +8880,115 @@ function animate(now) {
       scene.remove(gp.sprite);
       gemParticles.splice(i, 1);
     }
+  }
+
+  // Drifting CoC clouds & ambient village motes
+  for (const c of cocClouds) {
+    c.mesh.position.x += c.speed * dt;
+    c.mesh.position.y = c.baseY + Math.sin(t * 0.4 + c.phase) * 0.35;
+    if (c.mesh.position.x > 64) c.mesh.position.x = -64;
+  }
+  if (cocPoints && cocPointBase) {
+    const posAttr = cocPoints.geometry.attributes.position;
+    for (let i = 0; i < cocPointBase.length; i++) {
+      const b = cocPointBase[i];
+      posAttr.setXYZ(
+        i,
+        b.bx + Math.sin(t * 1.1 + b.phase) * 0.35,
+        b.by + ((t * b.speed + b.phase) % 2.4),
+        b.bz + Math.cos(t * 0.9 + b.phase) * 0.25
+      );
+    }
+    posAttr.needsUpdate = true;
+  }
+
+  // Living Clash details: campfire flicker, rising embers, elixir pulse, mine wheel
+  for (const f of cocLiving.flames) {
+    const s = 1 + Math.sin(t * 13) * 0.12 + Math.cos(t * 21) * 0.08;
+    f.outer.scale.set(1 + Math.sin(t * 11) * 0.08, s, 1 + Math.cos(t * 10) * 0.08);
+    f.outer.rotation.y = t * 2.1;
+    f.inner.scale.set(1, 0.92 + Math.cos(t * 16) * 0.16, 1);
+  }
+  for (const e of cocLiving.embers) {
+    const cycle = (t * e.speed + e.phase) % 1.4;
+    e.mesh.position.y = 0.45 + cycle * 1.3;
+    e.mesh.position.x = Math.sin(t * 4 + e.phase) * 0.24;
+    e.mesh.position.z = Math.cos(t * 3.5 + e.phase) * 0.24;
+    e.mesh.material.opacity = Math.max(0, 0.9 - cycle * 0.64);
+  }
+  for (const v of cocLiving.elixirVats) {
+    const pulse = 1 + Math.sin(t * 2.6 + v.phase) * 0.028;
+    v.mesh.scale.set(pulse, 1, pulse);
+    v.mesh.position.y = v.baseY + Math.sin(t * 2.6 + v.phase) * 0.02;
+  }
+  for (const w of cocLiving.mineWheels) {
+    w.rotation.x = t * 1.45;
+  }
+
+  // Flying Dragons circling the village with flapping wings
+  for (const d of cocLiving.dragons) {
+    const ang = t * d.speed + d.phase;
+    const x = Math.cos(ang) * d.radius;
+    const z = Math.sin(ang) * d.radius;
+    const nextAng = ang + (d.speed >= 0 ? 0.04 : -0.04);
+    d.group.position.set(x, d.baseY + Math.sin(t * 2.2 + d.phase) * 0.45, z);
+    d.group.lookAt(Math.cos(nextAng) * d.radius, d.group.position.y, Math.sin(nextAng) * d.radius);
+    d.group.rotateZ(d.speed >= 0 ? -0.22 : 0.22); // natural banking tilt in turn
+    const flap = Math.sin(t * 7.2 + d.phase) * 0.48;
+    d.leftWing.rotation.z = flap;
+    d.rightWing.rotation.z = -flap;
+  }
+
+  // Roaming Villagers / Builders walking along village loops
+  for (const v of cocLiving.villagers) {
+    v.t += dt * v.speed;
+    if (v.t >= 1) {
+      v.t -= 1;
+      v.seg = (v.seg + 1) % v.pts.length;
+    }
+    const a = v.pts[v.seg];
+    const b = v.pts[(v.seg + 1) % v.pts.length];
+    const vx = lerp(a[0], b[0], v.t);
+    const vz = lerp(a[1], b[1], v.t);
+    v.group.position.set(vx, Math.abs(Math.sin(t * 8.5 + v.phase)) * 0.07, vz);
+    v.group.lookAt(b[0], v.group.position.y, b[1]);
+  }
+
+  // Camp Troops gentle idle breathing
+  for (const tr of cocLiving.troops) {
+    tr.group.position.y = tr.baseY + Math.abs(Math.sin(t * 3.1 + tr.phase)) * 0.04;
+  }
+
+  // Floating collectable resource badges
+  for (const b of cocLiving.badges) {
+    if (b.cooldown > 0) {
+      b.cooldown = Math.max(0, b.cooldown - dt);
+      if (b.cooldown === 0) b.group.visible = true;
+    } else {
+      b.group.position.y = b.baseY + Math.sin(t * 2.8 + b.phase) * 0.16;
+      b.group.rotation.y = t * 1.4 + b.phase;
+    }
+  }
+
+  // Circling Seagulls above the bay
+  for (const g of cocLiving.gulls) {
+    const ang = t * g.speed + g.phase;
+    const gx = -6 + Math.cos(ang) * g.radius;
+    const gz = 19 + Math.sin(ang) * g.radius;
+    const nx = -6 + Math.cos(ang + 0.05) * g.radius;
+    const nz = 19 + Math.sin(ang + 0.05) * g.radius;
+    g.group.position.set(gx, g.y + Math.sin(t * 1.9 + g.phase) * 0.3, gz);
+    g.group.lookAt(nx, g.group.position.y, nz);
+    const fl = Math.sin(t * 9.5 + g.phase) * 0.42;
+    g.wingL.rotation.z = fl;
+    g.wingR.rotation.z = -fl;
+  }
+
+  // Waterfall base mist
+  for (const m of cocLiving.mist) {
+    const cyc = (t * 0.55 + m.phase) % 1.4;
+    m.mesh.position.set(RIVER_LIP.x - 1.2 + m.ox, 0.25 + cyc * 1.35, RIVER_LIP.z + 1.2 + Math.sin(t + m.phase) * 0.25);
+    m.mesh.material.opacity = Math.max(0, 0.42 - cyc * 0.3);
   }
 
   // Flags.
